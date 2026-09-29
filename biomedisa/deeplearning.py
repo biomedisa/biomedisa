@@ -92,6 +92,48 @@ def number_of_slices(file_path):
         z_dim = len(tiff.pages)
     return z_dim
 
+def _configure_patch_strides(bm):
+    """Resolve axis-specific strides (volume order: z, y, x).
+
+    Legacy scalar stride arguments remain supported. An omitted training stride
+    defaults to half its patch dimension; an omitted validation stride defaults
+    to its full patch dimension. All strides must be positive and no larger than
+    the corresponding patch dimension.
+    """
+    for axis in ('z', 'y', 'x'):
+        patch = getattr(bm, f'{axis}_patch')
+        if not isinstance(patch, (int, np.integer)) or patch < 1:
+            raise ValueError(f'{axis}_patch must be a positive integer (got {patch!r}).')
+        for attr, legacy, divisor in (
+            (f'{axis}_stride', 'stride_size', 2),
+            (f'{axis}_validation_stride', 'validation_stride_size', 1),
+        ):
+            value = getattr(bm, attr, None)
+            if value is None:
+                value = getattr(bm, legacy, None)
+            if value is None:
+                value = max(1, patch // divisor)
+            if not isinstance(value, (int, np.integer)) or not 1 <= value <= patch:
+                raise ValueError(f'{attr} must be an integer between 1 and {patch} (got {value!r}).')
+            setattr(bm, attr, int(value))
+
+    # Legacy scalar fields are retained for older integrations. The actual
+    # per-axis loops in keras_helper.py must use the axis-specific fields.
+    bm.stride_size = bm.z_stride
+    bm.validation_stride_size = bm.z_validation_stride
+
+
+def _align_patch_scales(bm):
+    """Align each scaled dimension to its own training patch/stride."""
+    for axis in ('z', 'y', 'x'):
+        patch = getattr(bm, f'{axis}_patch')
+        stride = getattr(bm, f'{axis}_stride')
+        scale = getattr(bm, f'{axis}_scale')
+        if scale < patch:
+            scale = patch
+        setattr(bm, f'{axis}_scale', scale - (scale - patch) % stride)
+
+
 def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, val_label_data=None,
     path_to_images=None, path_to_labels=None, val_images=None, val_labels=None,
     path_to_model=None, predict=False, train=False, header_file=None,
@@ -99,7 +141,9 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
     swapaxes=False, train_dice=False, val_dice=True, compression=True, ignore='none', only='all',
     network_filters='32-64-128-256-512', resnet=False, debug_cropping=False,
     save_cropped=False, epochs=100, normalization=True, rotate=0.0, rotate3d=0.0, validation_split=0.0,
-    learning_rate=0.01, stride_size=32, validation_stride_size=32, validation_freq=1,
+    learning_rate=0.01, stride_size=None, validation_stride_size=None, validation_freq=1,
+    z_stride=None, y_stride=None, x_stride=None,
+    z_validation_stride=None, y_validation_stride=None, x_validation_stride=None,
     batch_size=None, x_scale=256, y_scale=256, z_scale=256, scaling=True, early_stopping=0,
     pretrained_model=None, initial_epoch=0, optimizer='sgd', cropping_epochs=50,
     x_range=None, y_range=None, z_range=None, header=None, extension='.tif',
@@ -202,11 +246,11 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
         bm.path_to_images = None
         bm.path_to_cropped_image = None
 
-    # adapt scaling to stride size and patch size
-    bm.stride_size = max(1, min(bm.stride_size, 64))
-    bm.x_scale = bm.x_scale - (bm.x_scale - bm.x_patch) % bm.stride_size
-    bm.y_scale = bm.y_scale - (bm.y_scale - bm.y_patch) % bm.stride_size
-    bm.z_scale = bm.z_scale - (bm.z_scale - bm.z_patch) % bm.stride_size
+    # Resolve per-axis patch strides and align scaled volume dimensions.
+    _configure_patch_strides(bm)
+    _align_patch_scales(bm)
+    if bm.z_patch < 3 and bm.rotate3d:
+        raise ValueError('3D rotation is not supported for z_patch < 3.')
 
     # adapt batch size to available gpu memory
     if bm.batch_size is None:
@@ -295,7 +339,19 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
             if 'separation' in meta:
                 bm.separation = bool(meta['separation'][()])
                 if bm.separation:
-                    bm.stride_size = min(bm.z_patch, bm.y_patch, bm.x_patch) // 4
+                    # Separation uses denser inference, independently per axis.
+                    for axis in ('z', 'y', 'x'):
+                        patch = getattr(bm, f'{axis}_patch')
+                        setattr(bm, f'{axis}_stride', max(1, patch // 4))
+            # The checkpoint may override the initially requested patch shape.
+            # Recompute defaults for that shape, preserving explicit overrides.
+            for axis in ('z', 'y', 'x'):
+                if getattr(bm, f'{axis}_stride') > getattr(bm, f'{axis}_patch'):
+                    setattr(bm, f'{axis}_stride', getattr(bm, f'{axis}_patch'))
+                if getattr(bm, f'{axis}_validation_stride') > getattr(bm, f'{axis}_patch'):
+                    setattr(bm, f'{axis}_validation_stride', getattr(bm, f'{axis}_patch'))
+            bm.stride_size = bm.z_stride
+            bm.validation_stride_size = bm.z_validation_stride
 
             # check if amira header is available in the network
             if bm.header is None and meta.get('header') is not None:
@@ -545,10 +601,15 @@ if __name__ == '__main__':
                         help='Percentage of data used for training')
     parser.add_argument('-lr','--learning_rate', type=float, default=0.01,
                         help='Learning rate')
-    parser.add_argument('-ss','--stride_size', metavar="[1-64]", type=int, choices=range(1,65), default=32,
-                        help='Stride size for patches')
-    parser.add_argument('-vss','--validation_stride_size', metavar="[1-64]", type=int, choices=range(1,65), default=32,
-                        help='Stride size for validation patches')
+    parser.add_argument('-ss','--stride_size', type=int, default=None,
+                        help='Legacy common training stride; defaults to half each patch dimension')
+    parser.add_argument('-vss','--validation_stride_size', type=int, default=None,
+                        help='Legacy common validation stride; defaults to each patch dimension')
+    for axis in ('z', 'y', 'x'):
+        parser.add_argument(f'--{axis}_stride', type=int, default=None,
+                            help=f'{axis.upper()} training stride (default: {axis}_patch // 2, minimum 1)')
+        parser.add_argument(f'--{axis}_validation_stride', type=int, default=None,
+                            help=f'{axis.upper()} validation stride (default: {axis}_patch)')
     parser.add_argument('-vf','--validation_freq', type=int, default=1,
                         help='Epochs performed before validation')
     parser.add_argument('-bs','--batch_size', type=int, default=None,

@@ -227,10 +227,10 @@ def compute_position(position, zsh, ysh, xsh):
                 position[k,l,m] = x+y+z
     return position
 
-def make_conv_block(nb_filters, input_tensor, block, dtype):
+def make_conv_block(nb_filters, input_tensor, block, dtype, kernel_size=(3, 3, 3)):
     def make_stage(input_tensor, stage):
         name = 'conv_{}_{}'.format(block, stage)
-        x = Conv3D(nb_filters, (3, 3, 3), activation='relu',
+        x = Conv3D(nb_filters, kernel_size, activation='relu',
                    padding='same', name=name, data_format="channels_last", dtype=dtype)(input_tensor)
         name = 'batch_norm_{}_{}'.format(block, stage)
         try:
@@ -245,7 +245,7 @@ def make_conv_block(nb_filters, input_tensor, block, dtype):
 
     return x
 
-def make_conv_block_resnet(nb_filters, input_tensor, block, dtype):
+def make_conv_block_resnet(nb_filters, input_tensor, block, dtype, kernel_size=(3, 3, 3)):
 
     # Residual/Skip connection
     res = Conv3D(nb_filters, (1, 1, 1), padding='same',
@@ -253,7 +253,7 @@ def make_conv_block_resnet(nb_filters, input_tensor, block, dtype):
 
     stage = 1
     name = 'conv_{}_{}'.format(block, stage)
-    fx = Conv3D(nb_filters, (3, 3, 3), activation='relu',
+    fx = Conv3D(nb_filters, kernel_size, activation='relu',
         padding='same', name=name, data_format="channels_last", dtype=dtype)(input_tensor)
     name = 'batch_norm_{}_{}'.format(block, stage)
     try:
@@ -264,7 +264,7 @@ def make_conv_block_resnet(nb_filters, input_tensor, block, dtype):
 
     stage = 2
     name = 'conv_{}_{}'.format(block, stage)
-    fx = Conv3D(nb_filters, (3, 3, 3), padding='same', name=name, data_format="channels_last", dtype=dtype)(fx)
+    fx = Conv3D(nb_filters, kernel_size, padding='same', name=name, data_format="channels_last", dtype=dtype)(fx)
     name = 'batch_norm_{}_{}'.format(block, stage)
     try:
         fx = BatchNormalization(name=name, synchronized=True)(fx)
@@ -282,6 +282,14 @@ def make_unet(bm, input_shape, nb_labels, spatial_dropout=False):
         dtype = "float16"
     else:
         dtype = "float32"
+
+    # Preserve singleton/short z axes through encoder and decoder.
+    kernel_size = (min(3, input_shape[0]), 3, 3)
+    pool_size = (2 if input_shape[0] >= 2 ** (len(bm.network_filters.split('-')) - 1) else 1, 2, 2)
+    if input_shape[1] % (2 ** (len(bm.network_filters.split('-')) - 1)) or input_shape[2] % (2 ** (len(bm.network_filters.split('-')) - 1)):
+        raise ValueError("Y and X patch dimensions must be divisible by the network downsampling factor")
+    if pool_size[0] == 2 and input_shape[0] % (2 ** (len(bm.network_filters.split('-')) - 1)):
+        raise ValueError("Z patch dimension must be divisible by the network downsampling factor, or use a smaller z patch")
 
     # input
     nb_plans, nb_rows, nb_cols, _ = input_shape
@@ -301,36 +309,36 @@ def make_unet(bm, input_shape, nb_labels, spatial_dropout=False):
     for f in filters:
         if i==1:
             if bm.resnet:
-                conv = make_conv_block_resnet(f, inputs, i, dtype)
+                conv = make_conv_block_resnet(f, inputs, i, dtype, kernel_size)
             else:
-                conv = make_conv_block(f, inputs, i, dtype)
+                conv = make_conv_block(f, inputs, i, dtype, kernel_size)
         else:
             if bm.resnet:
-                conv = make_conv_block_resnet(f, pool, i, dtype)
+                conv = make_conv_block_resnet(f, pool, i, dtype, kernel_size)
             else:
-                conv = make_conv_block(f, pool, i, dtype)
-        pool = MaxPooling3D(pool_size=(2, 2, 2))(conv)
+                conv = make_conv_block(f, pool, i, dtype, kernel_size)
+        pool = MaxPooling3D(pool_size=pool_size)(conv)
         convs.append(conv)
         i += 1
 
     # latent space
     if bm.resnet:
-        conv = make_conv_block_resnet(latent_space_size, pool, i, dtype)
+        conv = make_conv_block_resnet(latent_space_size, pool, i, dtype, kernel_size)
     else:
-        conv = make_conv_block(latent_space_size, pool, i, dtype)
+        conv = make_conv_block(latent_space_size, pool, i, dtype, kernel_size)
     if spatial_dropout:
         conv = SpatialDropout3D(0.3)(conv)
     i += 1
 
     # decoder
     for k, f in enumerate(filters[::-1]):
-        up = Concatenate()([UpSampling3D(size=(2, 2, 2))(conv), convs[-(k+1)]])
+        up = Concatenate()([UpSampling3D(size=pool_size)(conv), convs[-(k+1)]])
         if k==0 and spatial_dropout:
             up = SpatialDropout3D(0.2)(up) # after concatenation
         if bm.resnet:
-            conv = make_conv_block_resnet(f, up, i, dtype)
+            conv = make_conv_block_resnet(f, up, i, dtype, kernel_size)
         else:
-            conv = make_conv_block(f, up, i, dtype)
+            conv = make_conv_block(f, up, i, dtype, kernel_size)
         i += 1
 
     # final layer and output
@@ -1081,9 +1089,9 @@ def train_segmentation(bm):
     list_IDs_fg, list_IDs_bg = [], []
 
     # get IDs of patches
-    for k in range(0, zsh-bm.z_patch+1, bm.stride_size):
-        for l in range(0, ysh-bm.y_patch+1, bm.stride_size):
-            for m in range(0, xsh-bm.x_patch+1, bm.stride_size):
+    for k in range(0, zsh-bm.z_patch+1, bm.z_stride):
+        for l in range(0, ysh-bm.y_patch+1, bm.y_stride):
+            for m in range(0, xsh-bm.x_patch+1, bm.x_stride):
                 patch = np.ascontiguousarray(bm.label_data[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch])
                 index = k*ysh*xsh+l*xsh+m
                 if not np.any(patch==-1): # ignore padded areas
@@ -1120,9 +1128,9 @@ def train_segmentation(bm):
         list_IDs_val_fg, list_IDs_val_bg = [], []
 
         # get validation IDs of patches
-        for k in range(0, zsh_val-bm.z_patch+1, bm.validation_stride_size):
-            for l in range(0, ysh_val-bm.y_patch+1, bm.validation_stride_size):
-                for m in range(0, xsh_val-bm.x_patch+1, bm.validation_stride_size):
+        for k in range(0, zsh_val-bm.z_patch+1, bm.z_validation_stride):
+            for l in range(0, ysh_val-bm.y_patch+1, bm.y_validation_stride):
+                for m in range(0, xsh_val-bm.x_patch+1, bm.x_validation_stride):
                     patch = np.ascontiguousarray(bm.val_label_data[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch])
                     index = k*ysh_val*xsh_val+l*xsh_val+m
                     if not np.any(patch==-1): # ignore padded areas
@@ -1422,17 +1430,17 @@ def load_prediction_data(bm, channels, normalization_parameters,
 def append_ghost_areas(bm, img):
     # append ghost areas to make image dimensions divisible by patch size (mirror edge areas)
     zsh, ysh, xsh, _ = img.shape
-    z_rest = bm.z_patch - (zsh % bm.z_patch)
+    z_rest = bm.z_patch - (zsh - bm.z_patch) % bm.z_stride
     if z_rest == bm.z_patch:
         z_rest = -zsh
     else:
         img = np.append(img, img[-z_rest:][::-1], axis=0)
-    y_rest = bm.y_patch - (ysh % bm.y_patch)
+    y_rest = bm.y_patch - (ysh - bm.y_patch) % bm.y_stride
     if y_rest == bm.y_patch:
         y_rest = -ysh
     else:
         img = np.append(img, img[:,-y_rest:][:,::-1], axis=1)
-    x_rest = bm.x_patch - (xsh % bm.x_patch)
+    x_rest = bm.x_patch - (xsh - bm.x_patch) % bm.x_stride
     if x_rest == bm.x_patch:
         x_rest = -xsh
     else:
@@ -1582,21 +1590,21 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
             raise ValueError('mask and image must have the same x,y,z dimensions')
 
         # determine new image size after appending ghost areas to make image dimensions divisible by patch size
-        z_rest = bm.z_patch - (zsh % bm.z_patch)
+        z_rest = bm.z_patch - (zsh - bm.z_patch) % bm.z_stride
         if z_rest == bm.z_patch:
             z_rest = -zsh
         else:
-            zsh +=  z_rest
-        y_rest = bm.y_patch - (ysh % bm.y_patch)
+            zsh += z_rest
+        y_rest = bm.y_patch - (ysh - bm.y_patch) % bm.y_stride
         if y_rest == bm.y_patch:
             y_rest = -ysh
         else:
-            ysh +=  y_rest
-        x_rest = bm.x_patch - (xsh % bm.x_patch)
+            ysh += y_rest
+        x_rest = bm.x_patch - (xsh - bm.x_patch) % bm.x_stride
         if x_rest == bm.x_patch:
             x_rest = -xsh
         else:
-            xsh +=  x_rest
+            xsh += x_rest
 
         # prediction
         if zsh*ysh*xsh > 256**3:
@@ -1631,9 +1639,9 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
 
         # get Ids of patches
         list_IDs = []
-        for k in range(0, zsh-bm.z_patch+1, bm.stride_size):
-            for l in range(0, ysh-bm.y_patch+1, bm.stride_size):
-                for m in range(0, xsh-bm.x_patch+1, bm.stride_size):
+        for k in range(0, zsh-bm.z_patch+1, bm.z_stride):
+            for l in range(0, ysh-bm.y_patch+1, bm.y_stride):
+                for m in range(0, xsh-bm.x_patch+1, bm.x_stride):
                     list_IDs.append(k*ysh*xsh+l*xsh+m)
 
         # make length of list divisible by batch size
@@ -1663,9 +1671,9 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
         # create final
         final = np.zeros((zsh, ysh, xsh, nb_labels), dtype=np.float32)
         nb = 0
-        for k in range(0, zsh-bm.z_patch+1, bm.stride_size):
-            for l in range(0, ysh-bm.y_patch+1, bm.stride_size):
-                for m in range(0, xsh-bm.x_patch+1, bm.stride_size):
+        for k in range(0, zsh-bm.z_patch+1, bm.z_stride):
+            for l in range(0, ysh-bm.y_patch+1, bm.y_stride):
+                for m in range(0, xsh-bm.x_patch+1, bm.x_stride):
                     final[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch] += probabilities[nb]
                     nb += 1
 
@@ -1689,7 +1697,7 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
             label = np.zeros((zsh, ysh, xsh), dtype=np.uint8)
 
         # predict segmentation block by block
-        z_indices = range(0, zsh-bm.z_patch+1, bm.stride_size)
+        z_indices = range(0, zsh-bm.z_patch+1, bm.z_stride)
 
         for j, z in enumerate(z_indices):
           # handle len(z_indices) % ngpus != 0
@@ -1720,8 +1728,8 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
 
             # get Ids of patches
             k = 0 if load_blockwise else z
-            for l in range(0, ysh-bm.y_patch+1, bm.stride_size):
-                for m in range(0, xsh-bm.x_patch+1, bm.stride_size):
+            for l in range(0, ysh-bm.y_patch+1, bm.y_stride):
+                for m in range(0, xsh-bm.x_patch+1, bm.x_stride):
                     if bm.separation:
                         centerLabel = mask[k+bm.z_patch//2,l+bm.y_patch//2,m+bm.x_patch//2]
                         patch = mask[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch]
@@ -1811,10 +1819,10 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
                             probs = block_probs
 
                         # overlap in z direction
-                        if bm.stride_size < bm.z_patch:
+                        if bm.z_stride < bm.z_patch:
                             if j+source>0:
-                                probs[:-bm.stride_size] += overlap
-                            overlap = probs[bm.stride_size:].copy()
+                                probs[:-bm.z_stride] += overlap
+                            overlap = probs[bm.z_stride:].copy()
 
                         # block z dimension
                         block_z = z_indices[j+source]
@@ -1822,7 +1830,7 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
                             block_zsh = bm.z_patch
                             block_z_rest = z_rest if z_rest>0 else -block_zsh
                         else:
-                            block_zsh = min(bm.stride_size, bm.z_patch)
+                            block_zsh = min(bm.z_stride, bm.z_patch)
                             block_z_rest = -block_zsh
 
                         # calculate result
@@ -1876,9 +1884,9 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
             if load_blockwise:
                 mask = load_data(bm.mask)[0]
             # loop over boundary patches
-            for k in range(0, zsh-bm.z_patch+1, bm.stride_size):
-                for l in range(0, ysh-bm.y_patch+1, bm.stride_size):
-                    for m in range(0, xsh-bm.x_patch+1, bm.stride_size):
+            for k in range(0, zsh-bm.z_patch+1, bm.z_stride):
+                for l in range(0, ysh-bm.y_patch+1, bm.y_stride):
+                    for m in range(0, xsh-bm.x_patch+1, bm.x_stride):
                         centerLabel = mask[k+bm.z_patch//2,l+bm.y_patch//2,m+bm.x_patch//2]
                         patch = mask[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch]
                         if np.any(patch!=centerLabel):
