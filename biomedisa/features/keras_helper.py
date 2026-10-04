@@ -745,7 +745,7 @@ class Metrics(Callback):
         self.dim_patch = (bm.z_patch, bm.y_patch, bm.x_patch)
         self.dim_img = dim_img
         self.list_IDs = list_IDs
-        self.batch_size = bm.batch_size
+        self.batch_size = bm.batch_size if train else bm.validation_batch_size
         self.label = label
         self.img = img
         self.path_to_model = bm.path_to_model
@@ -1197,6 +1197,7 @@ def train_segmentation(bm):
             if len(list_IDs_val_bg) == 0:
                 params['shuffle'] = False
             params['unsupervised_data'] = None
+            params['batch_size'] = bm.validation_batch_size
             validation_generator = DataGenerator(bm.val_img_data, bm.val_label_data, list_IDs_val_fg, list_IDs_val_bg, False, **params)
 
     # monitor dice score on training data

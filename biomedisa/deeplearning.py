@@ -144,7 +144,7 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
     learning_rate=0.01, stride_size=None, validation_stride_size=None, validation_freq=1,
     z_stride=None, y_stride=None, x_stride=None,
     z_validation_stride=None, y_validation_stride=None, x_validation_stride=None,
-    batch_size=None, x_scale=256, y_scale=256, z_scale=256, scaling=True, early_stopping=0,
+    batch_size=None, validation_batch_size=None, x_scale=256, y_scale=256, z_scale=256, scaling=True, early_stopping=0,
     pretrained_model=None, initial_epoch=0, optimizer='sgd', cropping_epochs=50,
     x_range=None, y_range=None, z_range=None, header=None, extension='.tif',
     img_header=None, average_dice=False, django_env=False,
@@ -288,6 +288,13 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
         else:
             bm.batch_size = bm.batch_size - rest
         bm.batch_size = max(1, bm.batch_size)
+
+        # Validation defaults to the effective training batch size (after GPU alignment).
+        if bm.validation_batch_size is None:
+            bm.validation_batch_size = bm.batch_size
+        if not isinstance(bm.validation_batch_size, (int, np.integer)) or bm.validation_batch_size < 1:
+            raise ValueError('validation_batch_size must be a positive integer.')
+        bm.validation_batch_size = int(bm.validation_batch_size)
 
         if not bm.django_env:
             bm.path_to_images, bm.path_to_labels = [bm.path_to_images], [bm.path_to_labels]
@@ -614,6 +621,8 @@ if __name__ == '__main__':
                         help='Epochs performed before validation')
     parser.add_argument('-bs','--batch_size', type=int, default=None,
                         help='Number of samples processed in a batch')
+    parser.add_argument('-vbs','--validation_batch_size', type=int, default=None,
+                        help='Validation batch size (default: effective training batch size)')
     parser.add_argument('-vi','--val_images', type=str, metavar='PATH', default=None,
                         help='Location of validation image data (tarball, directory, or file)')
     parser.add_argument('-vl','--val_labels', type=str, metavar='PATH', default=None,
