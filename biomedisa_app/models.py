@@ -440,15 +440,21 @@ class TomographicDataForm(forms.ModelForm):
 
 def delete_files(instance, files):
     # remove preview slices
-    if files=='preview':
+    if files in ('preview', 'all'):
+        from biomedisa.features.neuroglancer import remove_previews
+        remove_previews(instance.pic.path, os.path.join(PRIVATE_STORAGE_ROOT, 'neuroglancer'))
         path_to_slices = instance.pic.path.replace('images', 'sliceviewer', 1)
         if os.path.isdir(path_to_slices):
             shutil.rmtree(path_to_slices)
 
     # remove individual files
-    if files=='individual':
+    if files in ('individual', 'all'):
+        # Sweep after deletion for previews published by a converter while
+        # the source was being removed.
+        from biomedisa.features.neuroglancer import remove_previews
         if os.path.isfile(instance.pic.path):
             os.remove(instance.pic.path)
+        remove_previews(instance.pic.path, os.path.join(PRIVATE_STORAGE_ROOT, 'neuroglancer'))
 
 @receiver(models.signals.post_delete, sender=Upload)
 def auto_delete_file_on_delete(sender, instance, **kwargs):
@@ -456,6 +462,4 @@ def auto_delete_file_on_delete(sender, instance, **kwargs):
     when corresponding `Upload` object is deleted.
     """
     if instance.pic:
-        for files in ['preview','individual']:
-            Process(target=delete_files, args=(instance, files)).start()
-
+        Process(target=delete_files, args=(instance, 'all')).start()

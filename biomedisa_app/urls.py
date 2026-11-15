@@ -29,6 +29,7 @@
 from django.urls import re_path
 from . import views
 from . import repository
+from . import neuroglancer
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib.auth import views as auth_views
@@ -91,6 +92,11 @@ urlpatterns = [
     # visualization
     re_path(r'^visualization/$', views.visualization, name='visualization'),
     re_path(r'^visualization_demo/$', views.visualization_demo, name='visualization_demo'),
+    # Chunked volume viewer
+    re_path(r'^neuroglancer/(?P<id>\d+)/$', neuroglancer.viewer, name='neuroglancer'),
+    re_path(r'^neuroglancer/demo/$', neuroglancer.demo, name='neuroglancer_demo'),
+    re_path(r'^neuroglancer/state/(?P<ticket>[^/]+)/$', neuroglancer.state, name='neuroglancer_state'),
+    re_path(r'^neuroglancer/data/(?P<token>[^/]+)/(?P<key>.*)$', neuroglancer.data, name='neuroglancer_data'),
     # sliceviewer
     re_path(r'^imageviewer/(?P<id>\d+)/$', views.imageviewer, name='imageviewer'),
     re_path(r'^sliceviewer/(?P<id>\d+)/$', views.sliceviewer, name='sliceviewer'),

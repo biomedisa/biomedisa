@@ -193,7 +193,7 @@ def post_processing(path_to_cleaned, path_to_filled, path_to_cleaned_filled, img
         import django
         django.setup()
         from biomedisa_app.models import Upload
-        from biomedisa.features.create_slices import create_slices
+        from biomedisa.features.neuroglancer import prepare_preview
         from redis import Redis
         from rq import Queue
 
@@ -211,7 +211,7 @@ def post_processing(path_to_cleaned, path_to_filled, path_to_cleaned_filled, img
             # create slices for sliceviewer
             if len(image)>0:
                 q_slices = Queue('slices', connection=Redis())
-                job = q_slices.enqueue_call(create_slices, args=(image[0].pic.path, path_to_cleaned,), timeout=-1)
+                job = q_slices.enqueue_call(prepare_preview, args=(image[0].pic.path, path_to_cleaned,), timeout=-1)
 
             # fill holes
             if fill_holes:
@@ -226,8 +226,8 @@ def post_processing(path_to_cleaned, path_to_filled, path_to_cleaned_filled, img
                 # create slices for sliceviewer
                 if len(image)>0:
                     q_slices = Queue('slices', connection=Redis())
-                    job = q_slices.enqueue_call(create_slices, args=(image[0].pic.path, path_to_filled,), timeout=-1)
-                    job = q_slices.enqueue_call(create_slices, args=(image[0].pic.path, path_to_cleaned_filled,), timeout=-1)
+                    job = q_slices.enqueue_call(prepare_preview, args=(image[0].pic.path, path_to_filled,), timeout=-1)
+                    job = q_slices.enqueue_call(prepare_preview, args=(image[0].pic.path, path_to_cleaned_filled,), timeout=-1)
         else:
             silent_remove(path_to_cleaned)
             silent_remove(path_to_filled)
