@@ -5,6 +5,7 @@ config = {
     'DJANGO_DATABASE' : '...', # password of your mysql database
     'ALLOWED_HOSTS' : ['localhost', '0.0.0.0'], # you must tell django explicitly which hosts are allowed (e.g. your IP and/or the URL of your homepage when running an APACHE server)
     'DEBUG' : True, # activate the debug mode if you develop the app. This must be deactivated in production mode for security reasons!
+    'NEUROGLANCER_URL': 'http://localhost:8000/', # URL of a complete Neuroglancer frontend
     #'STORAGE_SIZE' : 1000, # default storage size for new users
     #'EPOCHS' : 100, # default maximum epochs in deep learning
 

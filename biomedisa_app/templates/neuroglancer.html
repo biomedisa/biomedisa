@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }} — Biomedisa</title>
+  <style>
+    body { margin: 0; font: 15px sans-serif; background: #202124; color: white; }
+    header { padding: 12px 18px; display: flex; gap: 24px; align-items: center; }
+    a { color: #9ecbff; }
+    iframe { border: 0; width: 100%; height: calc(100vh - 48px); display: none; }
+    #status { padding: 24px; }
+  </style>
+</head>
+<body>
+<header><a href="{% url 'app' %}">Biomedisa</a><span>{{ title }}</span><a id="open" hidden target="_blank" rel="noopener">Open full screen</a></header>
+<p id="status" role="status">Preparing volume…</p>
+<iframe id="viewer" title="Neuroglancer volume viewer" allow="cross-origin-isolated"></iframe>
+{{ status_url|json_script:'status-url' }}
+<script>
+const statusUrl = JSON.parse(document.getElementById('status-url').textContent);
+async function loadViewer() {
+  try {
+    const response = await fetch(statusUrl, {credentials: 'same-origin'});
+    if (response.status === 404) throw new Error('This viewer link has expired or the volume was removed. Reload the page.');
+    const state = await response.json();
+    if (response.status === 202) { setTimeout(loadViewer, 2000); return; }
+    if (!response.ok) throw new Error(state.error || 'Unable to open volume.');
+    const frame = document.getElementById('viewer');
+    frame.src = state.url;
+    frame.style.display = 'block';
+    document.getElementById('status').hidden = true;
+    const link = document.getElementById('open');
+    link.href = state.url;
+    link.hidden = false;
+  } catch (error) {
+    document.getElementById('status').textContent = error.message;
+  }
+}
+loadViewer();
+</script>
+</body>
+</html>

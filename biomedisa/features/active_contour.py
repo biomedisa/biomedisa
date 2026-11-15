@@ -232,7 +232,7 @@ def post_processing(path_to_acwe, image_id=None, friend_id=None, simple=False, r
         import django
         django.setup()
         from biomedisa_app.models import Upload
-        from biomedisa.features.create_slices import create_slices
+        from biomedisa.features.neuroglancer import prepare_preview
         from redis import Redis
         from rq import Queue
 
@@ -250,7 +250,7 @@ def post_processing(path_to_acwe, image_id=None, friend_id=None, simple=False, r
             # create slices
             if len(image)>0:
                 q = Queue('slices', connection=Redis())
-                job = q.enqueue_call(create_slices, args=(image[0].pic.path, path_to_acwe,), timeout=-1)
+                job = q.enqueue_call(prepare_preview, args=(image[0].pic.path, path_to_acwe,), timeout=-1)
         else:
             silent_remove(path_to_acwe)
 

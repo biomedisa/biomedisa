@@ -130,3 +130,6 @@ EMAIL_HOST_USER = config['EMAIL_USER']
 EMAIL_HOST_PASSWORD = config['EMAIL_PASSWORD']
 DEFAULT_FROM_EMAIL = 'Biomedisa <'+config['EMAIL']+'>'
 
+
+# URL of the hosted Neuroglancer frontend; use a local deployment for HTTP development.
+NEUROGLANCER_URL = config.get("NEUROGLANCER_URL", "https://neuroglancer-demo.appspot.com/")
