@@ -51,7 +51,10 @@ def prepare_volume(path, cache_root, segmentation=False):
     """Publish a complete preview atomically; never alter the source volume."""
     import zarr
     from numcodecs import Zlib
-    from biomedisa.features.biomedisa_helper import load_data
+    from biomedisa.features.biomedisa_helper import load_data, img_to_uint8, img_resize, unique
+    from biomedisa.features.create_slices import contrast
+    from glob import glob
+    import tarfile
 
     destination = Path(cache_root) / cache_key(path, segmentation)
     if (destination / 'preview.json').is_file():
@@ -65,7 +68,58 @@ def prepare_volume(path, cache_root, segmentation=False):
             data = zarr.open_array(str(source), mode='r')
             attrs = dict(data.attrs)
         else:
-            data, _ = load_data(str(path))
+
+            # load data and reduce data size
+            path_to_data = str(path)
+            path_to_dir, extension = os.path.splitext(path_to_data)
+            if extension == '.gz':
+                extension = os.path.splitext(path_to_dir)[1]
+            if extension == '.tar':
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    # extract files
+                    if extension == '.tar':
+                        tar = tarfile.open(path_to_data)
+                        tar.extractall(path=temp_dir)
+                        tar.close()
+                        path_to_data = temp_dir
+                    # load files
+                    img_names = []
+                    for data_type in ['.tif','.tiff','.am','.hdr','.mhd','.mha','.nrrd','.nii','.nii.gz','.zip','.mrc']:
+                        img_names.extend(glob(path_to_data+'/**/*'+data_type, recursive=True))
+                    img_names = sorted(img_names)
+                    data = None
+                    slicer_labels = True
+                    for name in img_names:
+                        if segmentation:
+                            arr, header = load_data(name, slicer_labels=slicer_labels, return_labels=True)
+                            if isinstance(header, dict) and "labels" in header:
+                                slicer_labels = header["labels"]
+                            labels = True
+                        else:
+                            arr, _ = load_data(name)
+                            if arr is not None:
+                                arr = img_to_uint8(arr)
+                                arr = contrast(arr)
+                            labels = False
+                        if arr is not None and data is None:
+                            arr = arr.astype(np.uint8)
+                            zsh, ysh, xsh = arr.shape
+                            scale = float(256) / float(max(zsh, ysh, xsh))
+                            z_scale = int(zsh * scale)
+                            y_scale = int(ysh * scale)
+                            x_scale = int(xsh * scale)
+                            data = img_resize(arr, z_scale, y_scale, x_scale, labels=labels)
+                        elif arr is not None and data is not None:
+                            arr = img_resize(arr, z_scale, y_scale, x_scale, labels=labels)
+                            data = np.append(data, arr, axis=0)
+            else:
+                data, _ = load_data(path_to_data)
+                if segmentation:
+                    data = data.astype(np.uint8)
+                else:
+                    data = img_to_uint8(data)
+                    data = contrast(data)
+
             attrs = {}
         if data is None or len(data.shape) != 3:
             raise ValueError('The viewer requires a three-dimensional volume.')
@@ -73,7 +127,7 @@ def prepare_volume(path, cache_root, segmentation=False):
         if segmentation:
             if dtype.kind not in 'ui':
                 raise ValueError('Segmentation labels must be non-negative integers.')
-            dtype = np.dtype('uint64' if dtype.itemsize > 4 else 'uint32')
+            #dtype = np.dtype('uint64' if dtype.itemsize > 4 else 'uint32')
         elif dtype.kind == 'f':
             dtype = np.dtype('float32')
         elif dtype not in [np.dtype(t) for t in ('uint8', 'int8', 'uint16', 'int16', 'uint32', 'int32')]:
