@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 from rq import Queue
 
 from biomedisa.features.neuroglancer import cache_key, prepare_volume
-from biomedisa_app.models import Upload
+from biomedisa_app.models import Upload, ProcessedData
 
 SALT = 'biomedisa.neuroglancer'
 
@@ -43,6 +43,9 @@ def resolve_source(spec):
     if 'upload' in spec:
         upload = get_object_or_404(Upload, pk=spec['upload'], user_id=spec['user'])
         return Path(upload.pic.path)
+    if 'processed' in spec:
+        processed = get_object_or_404(ProcessedData, pk=spec['processed'], imageType=1)
+        return Path(processed.pic.path)
     return demo_path(spec['demo'])
 
 
@@ -63,6 +66,18 @@ def viewer(request, id):
 
 
 def demo(request):
+    if 'specimen' in request.GET:
+        specimen_id = request.GET['specimen']
+        if not specimen_id.isdecimal():
+            raise Http404
+        # Repository slice previews use the specimen's processed image.
+        # Repository viewing is public, like the existing sliceviewer route.
+        processed = ProcessedData.objects.filter(
+            specimen_id=int(specimen_id), imageType=1).order_by('pk').first()
+        if processed is None:
+            raise Http404
+        return page(request, [{'processed': processed.pk, 'segmentation': False}],
+                    processed.shortfilename or Path(processed.pic.name).name)
     name = request.GET.get('id', 'tumor.tif')
     demo_path(name)
     segmentation = name.startswith(('labels.', 'final.'))

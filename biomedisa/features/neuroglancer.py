@@ -114,6 +114,8 @@ def prepare_volume(path, cache_root, segmentation=False):
                             data = np.append(data, arr, axis=0)
             else:
                 data, _ = load_data(path_to_data)
+                if data is None or len(data.shape) != 3:
+                    raise ValueError('The viewer requires a three-dimensional volume.')
                 if segmentation:
                     data = data.astype(np.uint8)
                 else:
