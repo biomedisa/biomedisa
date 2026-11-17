@@ -34,7 +34,7 @@ def demo_path(name):
     for root in (Path(settings.MEDIA_ROOT), Path(settings.MEDIA_ROOT) / 'images'):
         candidate = root / name
         if candidate.exists() and not candidate.is_symlink() and (
-                candidate.suffix.lower() in ('.tif', '.tiff', '.nrrd', '.nii', '.mrc', '.zarr')):
+                candidate.suffix.lower() in ('.am', '.tif', '.tiff', '.nrrd', '.nii', '.nii.gz', '.mrc', '.zarr', '.tar', '.tar.gz')):
             return candidate
     raise Http404
 
@@ -70,7 +70,7 @@ def demo(request):
     if segmentation:
         stem = name.split('.', 1)[1].removesuffix('.zarr')
         stem = Path(stem).stem
-        for image_name in (stem + '.tif', stem + '.zarr'):
+        for image_name in (stem+'.tif', stem+'.zarr', stem+'.tar', stem+'.tar.gz', stem+'.am', stem+'.nii.gz', stem+'.mrc', stem+'.nrrd'):
             try:
                 demo_path(image_name)
                 sources.append({'demo': image_name, 'segmentation': False})

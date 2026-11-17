@@ -426,13 +426,13 @@ $(document).ready(addClickHandlers);
 
       <p>
       <div>
-      <a href="/visualization_demo/?id=labels.trigonopterus_smart.tif" target="_blank"><img src="/static/file_label.svg" title="visualization" style="width:50px;height:50px;border:0;"></a>
+      <a href="/visualization_demo/?id=labels.trigonopterus.tif" target="_blank"><img src="/static/file_label.svg" title="visualization" style="width:50px;height:50px;border:0;"></a>
       <a href=# onclick="alertFunction('Nice try...but no.')"><img src="/static/icon-deletelink.svg" title="delete" style="width:20px;height:20px;border:0;"></a>
-      <a href="/download/demo/?id=labels.trigonopterus_smart.am"><img src="/static/downloads.png" title="download" style="width:20px;height:20px;border:0;"></a>
-      <a href=# onclick="sliceViewer('labels.trigonopterus_smart.am')"><img src="/static/2D_plain.png" title="slice viewer" width="30" height="20" onMouseOver="this.src='/static/2D_filled.png'" onMouseOut="this.src='/static/2D_plain.png'"></a>
+      <a href="/download/demo/?id=labels.trigonopterus.am"><img src="/static/downloads.png" title="download" style="width:20px;height:20px;border:0;"></a>
+      <a href=# onclick="sliceViewer('labels.trigonopterus.am')"><img src="/static/2D_plain.png" title="slice viewer" width="30" height="20" onMouseOver="this.src='/static/2D_filled.png'" onMouseOut="this.src='/static/2D_plain.png'"></a>
       <a href=# onclick="alertFunction('Move data to long term storage')"><img src="/static/move.ico" title="move" style="width:20px;height:20px;border:0;"></a>
       {% if user.is_authenticated %}
-      <span class="share_link" id='labels.trigonopterus_smart.am'><img src="/static/share2.png" title="share" style="width:20px;height:20px;border:0;cursor:pointer;"></span></br>
+      <span class="share_link" id='labels.trigonopterus.am'><img src="/static/share2.png" title="share" style="width:20px;height:20px;border:0;cursor:pointer;"></span></br>
       {% else %}
       <a href=# onclick="alertFunction('Share data with other users or create a download link')"><img src="/static/share2.png" title="share" style="width:20px;height:20px;border:0;"></a></br>
       {% endif %}
