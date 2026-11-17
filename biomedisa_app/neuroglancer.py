@@ -44,7 +44,7 @@ def resolve_source(spec):
         upload = get_object_or_404(Upload, pk=spec['upload'], user_id=spec['user'])
         return Path(upload.pic.path)
     if 'processed' in spec:
-        processed = get_object_or_404(ProcessedData, pk=spec['processed'], imageType=1)
+        processed = get_object_or_404(ProcessedData, pk=spec['processed'], imageType__in=(1, 2, 3))
         return Path(processed.pic.path)
     return demo_path(spec['demo'])
 
@@ -66,6 +66,20 @@ def viewer(request, id):
 
 
 def demo(request):
+    if 'processed' in request.GET:
+        processed_id = request.GET['processed']
+        if not processed_id.isdecimal():
+            raise Http404
+        processed = get_object_or_404(ProcessedData, pk=int(processed_id), imageType__in=(1, 2, 3))
+        sources = []
+        segmentation = processed.imageType in (2, 3)
+        if segmentation:
+            image = ProcessedData.objects.filter(
+                specimen_id=processed.specimen_id, imageType=1).order_by('pk').first()
+            if image is not None:
+                sources.append({'processed': image.pk, 'segmentation': False})
+        sources.append({'processed': processed.pk, 'segmentation': segmentation})
+        return page(request, sources, processed.shortfilename or Path(processed.pic.name).name)
     if 'specimen' in request.GET:
         specimen_id = request.GET['specimen']
         if not specimen_id.isdecimal():

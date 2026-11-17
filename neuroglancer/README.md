@@ -28,6 +28,9 @@ available. The repository listing's slice-viewer button opens the same Neuroglan
 preparation flow via `/neuroglancer/demo/?specimen=<id>`, using the specimen's
 first processed image (`imageType=1`). Repository viewing remains public, matching
 the existing repository routes; nested file paths are resolved from database records.
+The specimen detail page uses `/neuroglancer/demo/?processed=<id>` to open the
+selected processed image, label, or final segmentation. Labels and final
+segmentations include the specimen's first processed image as an overlay when available.
 
 ## Worker and frontend configuration
 
