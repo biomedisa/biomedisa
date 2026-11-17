@@ -190,7 +190,7 @@ class NeuroglancerTests(SimpleTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(json.loads(b''.join(response.streaming_content))['shape'], [5, 6, 7])
             response.close()
-            lookup.assert_called_with(ng.ProcessedData, pk=17, imageType=1)
+            lookup.assert_called_with(ng.ProcessedData, pk=17, imageType__in=(1, 2, 3))
             lookup.side_effect = Http404
             self.assertEqual(client.get(base + '.zarray').status_code, 404)
 
@@ -202,6 +202,32 @@ class NeuroglancerTests(SimpleTestCase):
             records.return_value.order_by.return_value.first.return_value = None
             with self.assertRaises(Http404):
                 ng.demo(self.factory.get('/', {'specimen': '42'}))
+
+    def test_processed_demo_selects_image_or_segmentation_with_overlay(self):
+        from types import SimpleNamespace
+        processed = SimpleNamespace(pk=17, imageType=1, specimen_id=42,
+            shortfilename='image.tif', pic=SimpleNamespace(name='nested/image.tif'))
+        with patch.object(ng, 'get_object_or_404', return_value=processed) as lookup, \
+                patch.object(ng, 'page') as page, \
+                patch.object(ng.ProcessedData.objects, 'filter') as records:
+            request = self.factory.get('/', {'processed': '17'})
+            ng.demo(request)
+            lookup.assert_called_with(ng.ProcessedData, pk=17, imageType__in=(1, 2, 3))
+            page.assert_called_with(request, [{'processed': 17, 'segmentation': False}], 'image.tif')
+            records.assert_not_called()
+            for image_type in (2, 3):
+                processed.imageType = image_type
+                records.return_value.order_by.return_value.first.return_value = SimpleNamespace(pk=16)
+                ng.demo(request)
+                records.assert_called_with(specimen_id=42, imageType=1)
+                page.assert_called_with(request, [
+                    {'processed': 16, 'segmentation': False},
+                    {'processed': 17, 'segmentation': True}], 'image.tif')
+            records.return_value.order_by.return_value.first.return_value = None
+            ng.demo(request)
+            page.assert_called_with(request, [{'processed': 17, 'segmentation': True}], 'image.tif')
+        with self.assertRaises(Http404):
+            ng.demo(self.factory.get('/', {'processed': '../image'}))
 
 
     def test_routes_serve_a_complete_zarr_chunk(self):

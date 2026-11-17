@@ -23,7 +23,7 @@ function alertFunction(state) {
 }
 
 function sliceviewerFunction(id, obj, repository_name) {
-    window.location.href = "/" + repository_name + "/sliceviewer/?id=" + id + "&object=" + obj;
+    window.location.href = "{% url 'neuroglancer_demo' %}?processed=" + encodeURIComponent(id);
 }
 
 function downloadFunction(id, obj, repository_name) {
