@@ -24,7 +24,10 @@ TIFF/NRRD headers are not applied. Grouped OME-Zarr and multiscale pyramids are 
 App and Storage volume-viewer buttons now open Neuroglancer. Selecting a label
 or final segmentation also adds the image from its project when one is available.
 Mesh visualization continues to use ParaView. Legacy PNG viewer endpoints remain
-available; repository pages still use their existing previews.
+available. The repository listing's slice-viewer button opens the same Neuroglancer
+preparation flow via `/neuroglancer/demo/?specimen=<id>`, using the specimen's
+first processed image (`imageType=1`). Repository viewing remains public, matching
+the existing repository routes; nested file paths are resolved from database records.
 
 ## Worker and frontend configuration
 

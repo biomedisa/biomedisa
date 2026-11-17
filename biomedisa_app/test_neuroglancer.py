@@ -157,6 +157,52 @@ class NeuroglancerTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'Neuroglancer volume viewer', response.content)
 
+    def test_repository_demo_queues_preview_and_serves_nested_source(self):
+        from types import SimpleNamespace
+        import re
+        nested = self.root / 'repository' / 'specimen' / 'image.zarr'
+        nested.parent.mkdir(parents=True)
+        self.image.rename(nested)
+        processed = SimpleNamespace(pk=17, pic=SimpleNamespace(path=str(nested),
+            name='repository/specimen/image.zarr'), shortfilename='image.zarr')
+        with patch.object(ng.ProcessedData.objects, 'filter') as records:
+            records.return_value.order_by.return_value.first.return_value = processed
+            response = ng.demo(self.factory.get('/', {'specimen': '42'}))
+            records.assert_called_once_with(specimen_id=42, imageType=1)
+        status_url = json.loads(re.search(
+            r'<script id="status-url" type="application/json">(.*?)</script>',
+            response.content.decode()).group(1))
+        from django.test import Client
+        client = Client()
+        with patch.object(ng, 'get_object_or_404', return_value=processed) as lookup:
+            with patch.object(ng, 'Queue') as queue, patch.object(ng, 'Redis'):
+                queue.return_value.fetch_job.return_value = None
+                self.assertEqual(client.get(status_url).status_code, 202)
+                queue.return_value.enqueue_call.assert_called_once_with(prepare_volume,
+                    args=(str(nested), str(ng.cache_root()), False),
+                    job_id='neuroglancer-' + cache_key(nested), timeout=-1, result_ttl=3600)
+            prepare_volume(nested, ng.cache_root())
+            response = client.get(status_url)
+            self.assertEqual(response.status_code, 200)
+            state = json.loads(unquote(urlsplit(response.json()['url']).fragment[1:]))
+            base = urlsplit(state['layers'][0]['source']['url'].split('|')[0]).path
+            response = client.get(base + '.zarray')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads(b''.join(response.streaming_content))['shape'], [5, 6, 7])
+            response.close()
+            lookup.assert_called_with(ng.ProcessedData, pk=17, imageType=1)
+            lookup.side_effect = Http404
+            self.assertEqual(client.get(base + '.zarray').status_code, 404)
+
+    def test_repository_demo_missing_image_and_invalid_specimen(self):
+        for value in ('', '../image', 'abc'):
+            with self.assertRaises(Http404):
+                ng.demo(self.factory.get('/', {'specimen': value}))
+        with patch.object(ng.ProcessedData.objects, 'filter') as records:
+            records.return_value.order_by.return_value.first.return_value = None
+            with self.assertRaises(Http404):
+                ng.demo(self.factory.get('/', {'specimen': '42'}))
+
 
     def test_routes_serve_a_complete_zarr_chunk(self):
         from django.test import Client
