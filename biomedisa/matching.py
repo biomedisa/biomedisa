@@ -425,8 +425,8 @@ def generate_border(image, sigma=1, threshold=0.25):
     boundaries = boundary(image)
     boundaries = boundaries.astype(np.float32)
     boundary_image = gaussian_filter(boundaries, sigma)
-    boundary_image[boundary_image>threshold]=1
-    boundary_image[boundary_image<1]=0
+    boundary_image[boundary_image<=threshold]=0
+    boundary_image[boundary_image>0]=1
     return boundary_image.astype(np.uint8)
 
 def create_boundary_labels(result, mask):
@@ -662,13 +662,15 @@ if __name__ == "__main__":
 
     # arguments
     parser.add_argument('-m','--model', type=str, default='implicit',
-                        help='Model used (sam, explicit, implicit)')
+                        help='Boundary detection model used (explicit, implicit)')
     parser.add_argument('-pr','--project', type=str,
                         help='Absolute project path or project name relative to working directory')
     parser.add_argument('-d','--datasets', type=str, nargs='+', default=None,
-                        help='List ofabsolute dataset paths')
+                        help='List of absolute dataset paths')
     parser.add_argument('-ld','--labelDatasets', type=str, nargs='+', default=None,
                         help='List of pre-calculated absolute label paths')
+    parser.add_argument('-md','--maskDatasets', type=str, nargs='+', default=None,
+                        help='List of absolute mask paths (only used for creating explicit boundary training data)')
     parser.add_argument('--sample', type=int, default=None,
                         help='If not given, calculate all')
     parser.add_argument('-s','--step', type=int, default=None,
@@ -2042,17 +2044,32 @@ if __name__ == "__main__":
         imwrite(BASE+'/validation_img.tif',val_img)
 
         # create training labels
-        labels = np.zeros((0, max_y, max_x), np.uint16)
-        val_labels = np.zeros((0, max_y, max_x), np.uint16)
+        if bm.model == 'explicit':
+            labels = -np.ones((0, max_y, max_x, 2), np.int8)
+            val_labels = -np.ones((0, max_y, max_x, 2), np.int8)
+        else:
+            labels = np.zeros((0, max_y, max_x), np.uint16)
+            val_labels = np.zeros((0, max_y, max_x), np.uint16)
 
-        for labels_path in bm.labelDatasets:
+        for i, labels_path in enumerate(bm.labelDatasets):
             print('Label:', labels_path)
             label = load_data(labels_path)[0]
-            label = label_in_ascending_order(label)
-            print(label.shape, label.dtype)
-            print('Max label value:', label.max())
-            zsh, ysh, xsh = label.shape
-            tmp = np.zeros((zsh, max_y, max_x), np.uint16)
+
+            if bm.model == 'explicit':
+                mask_path = bm.maskDatasets[i]
+                print('Mask:', mask_path)
+                mask = load_data(mask_path)[0]
+                label = create_boundary_labels(label, mask)
+                print(label.shape)
+                zsh, ysh, xsh, _ = label.shape
+                tmp = -np.ones((zsh, max_y, max_x, 2), np.int8)
+            else:
+                label = label_in_ascending_order(label)
+                print(label.shape, label.dtype)
+                print('Max label value:', label.max())
+                zsh, ysh, xsh = label.shape
+                tmp = np.zeros((zsh, max_y, max_x), np.uint16)
+
             tmp[:,:ysh,:xsh] = label
             min_z, max_z = int(zsh*0.2), int(zsh*0.4)
             labels = np.append(labels, tmp[:min_z], axis=0)
@@ -2060,8 +2077,12 @@ if __name__ == "__main__":
             val_labels = np.append(val_labels, tmp[min_z:max_z], axis=0)
 
         # save training label
-        save_data(BASE+'/training_labels.nrrd',labels)
-        save_data(BASE+'/validation_labels.nrrd',val_labels)
+        if bm.model == 'explicit':
+            np.save(BASE+'/training_labels.npy',labels)
+            np.save(BASE+'/validation_labels.npy',val_labels)
+        else:
+            save_data(BASE+'/training_labels.nrrd',labels)
+            save_data(BASE+'/validation_labels.nrrd',val_labels)
 
     #=======================================================================================
     # train
@@ -2080,14 +2101,18 @@ if __name__ == "__main__":
         val_img = load_data(bm.datasets[1])[0]
 
         # load label data
-        labels = load_data(bm.labelDatasets[0])[0]
-        val_label = load_data(bm.labelDatasets[1])[0]
+        if bm.model == 'explicit':
+            labels = np.load(bm.labelDatasets[0])
+            val_label = np.load(bm.labelDatasets[1])
+        else:
+            labels = load_data(bm.labelDatasets[0])[0]
+            val_label = load_data(bm.labelDatasets[1])[0]
 
         # implicit or explicit boundary detection
-        if bm.model == 'implicit':
-            separation, ignore_mask = True, False
+        if bm.model == 'explicit':
+            separation, ignore_mask, balance = False, True, True
         else:
-            separation, ignore_mask = False, True
+            separation, ignore_mask, balance = True, False, False
 
         # train network
         deep_learning(images, labels, train=True, patch_normalization=True,
@@ -2097,5 +2122,5 @@ if __name__ == "__main__":
             val_img_data=val_img, val_label_data=val_label, epochs=bm.epochs,
             x_patch=bm.patch_size, y_patch=bm.patch_size, z_patch=bm.patch_size, batch_size=batch_size,
             stride_size=bm.stride_size, validation_stride_size=bm.patch_size,
-            separation=separation, ignore_mask=ignore_mask)
+            separation=separation, ignore_mask=ignore_mask, balance=balance)
 

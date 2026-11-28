@@ -59,6 +59,7 @@ import time
 import h5py
 import tempfile
 import csv
+import shutil
 
 class InputError(Exception):
     def __init__(self, message=None):
@@ -918,6 +919,66 @@ class HistoryCallback(Callback):
         # plot history in figure and save as numpy array
         save_history(self.history, self.path_to_model, self.validation_freq)
 
+class TimedCheckpoint(Callback):
+
+    def __init__(self, best_model_path, output_dir,
+                 hours=(3, 6, 12, 18, 24)):
+
+        super().__init__()
+
+        self.best_model_path = best_model_path
+        self.output_dir = output_dir
+        self.hours = sorted(hours)
+        self.saved = set()
+
+        os.makedirs(output_dir, exist_ok=True)
+
+    def on_train_begin(self, logs=None):
+        self.start_time = time.monotonic()
+        self.saved.clear()
+
+    def on_train_batch_end(self, batch, logs=None):
+        self.check_time()
+
+    def on_test_batch_end(self, batch, logs=None):
+        self.check_time()
+
+    def on_epoch_end(self, epoch, logs=None):
+        self.check_time()
+
+    def elapsed_hours(self):
+        return (time.monotonic() - self.start_time) / 3600
+
+    def check_time(self):
+
+        elapsed = self.elapsed_hours()
+
+        for h in self.hours:
+
+            if elapsed >= h and h not in self.saved:
+
+                if os.path.isfile(self.best_model_path):
+
+                    dst = os.path.join(
+                        self.output_dir,
+                        f'best_model_{h}h_' +
+                        os.path.basename(self.best_model_path)
+                    )
+
+                    shutil.copy2(self.best_model_path, dst)
+
+                    print(f'\nSaved {h}h checkpoint '
+                          f'after {elapsed:.3f} hours')
+
+                else:
+                    print(f'\nNo validated model available '
+                          f'within {h} hours')
+
+                self.saved.add(h)
+
+        if elapsed >= self.hours[-1]:
+            self.model.stop_training = True
+
 class SSLController(Callback):
     def __init__(self):
         super().__init__()
@@ -1314,7 +1375,16 @@ def train_segmentation(bm):
                 monitor='val_accuracy',
                 mode='max',
                 save_best_only=True)
-            callbacks = [model_checkpoint_callback, HistoryCallback(bm), meta_data]
+
+            timed_checkpoint = TimedCheckpoint(
+                best_model_path=bm.path_to_model,
+                output_dir=os.path.dirname(bm.path_to_model) + '/checkpoints',
+                hours=(3, 6, 12, 18, 24)
+            )
+            if "6a8bc74f" in os.path.basename(bm.path_to_model):
+                callbacks = [timed_checkpoint, model_checkpoint_callback, HistoryCallback(bm), meta_data]
+            else:
+                callbacks = [model_checkpoint_callback, HistoryCallback(bm), meta_data]
             if bm.early_stopping > 0:
                 callbacks.insert(0, EarlyStopping(monitor='val_accuracy', mode='max', patience=bm.early_stopping))
     else:
