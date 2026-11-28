@@ -33,6 +33,8 @@ from biomedisa.features.matching.match_helper import rotation_dice, correct_matc
 from tifffile import imread
 from pathlib import Path
 from scipy import ndimage
+import pickle
+import ZMPY3D as z
 import argparse
 import numba
 import sys
@@ -423,8 +425,8 @@ def generate_border(image, sigma=1, threshold=0.25):
     boundaries = boundary(image)
     boundaries = boundaries.astype(np.float32)
     boundary_image = gaussian_filter(boundaries, sigma)
-    boundary_image[boundary_image>threshold]=1
-    boundary_image[boundary_image<1]=0
+    boundary_image[boundary_image<=threshold]=0
+    boundary_image[boundary_image>0]=1
     return boundary_image.astype(np.uint8)
 
 def create_boundary_labels(result, mask):
@@ -537,18 +539,120 @@ def is_mostly_inside(arr, value):
                 if arr[k,l,m]==value:
                     if arr[k-1,l,m]!=value:
                         labels[arr[k-1,l,m]] += 1
-                    elif arr[k+1,l,m]!=value:
+                    if arr[k+1,l,m]!=value:
                         labels[arr[k+1,l,m]] += 1
-                    elif arr[k,l-1,m]!=value:
+                    if arr[k,l-1,m]!=value:
                         labels[arr[k,l-1,m]] += 1
-                    elif arr[k,l+1,m]!=value:
+                    if arr[k,l+1,m]!=value:
                         labels[arr[k,l+1,m]] += 1
-                    elif arr[k,l,m-1]!=value:
+                    if arr[k,l,m-1]!=value:
                         labels[arr[k,l,m-1]] += 1
-                    elif arr[k,l,m+1]!=value:
+                    if arr[k,l,m+1]!=value:
                         labels[arr[k,l,m+1]] += 1
     labels[0]=0
     return labels
+
+MAX_ORDER = 20
+
+def load_zernike_cache(max_order=MAX_ORDER):
+
+    cache_path = os.path.join(
+        os.path.dirname(z.__file__),
+        'cache_data',
+        f'LogG_CLMCache_MaxOrder{max_order:02d}.pkl'
+    )
+
+    with open(cache_path, 'rb') as f:
+        cache = pickle.load(f)
+
+    return (
+        cache['GCache_pqr_linear'],
+        cache['GCache_complex'],
+        cache['GCache_complex_index'],
+        cache['CLMCache3D']
+    )
+
+
+def get_descriptor_up_to_order(z_scaled, order):
+    z_sub = z_scaled[:order + 1, :order + 1, :order + 1].copy()
+    descriptor = z.get_3dzd_121_descriptor(z_sub)
+    descriptor = descriptor.ravel()
+    #descriptor = descriptor[~np.isnan(descriptor)]
+    descriptor = np.nan_to_num(
+        descriptor,
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0
+    )
+    return descriptor
+
+
+def zernike_descriptor(particle, zernike_cache, order, max_order=MAX_ORDER):
+    """
+    Calculate a rotation-invariant 3D Zernike descriptor (3DZD)
+    for a binary 3D particle mask.
+    """
+
+    particle = np.asarray(particle, dtype=np.float64)
+
+    # Precomputed Zernike caches
+    GCache_pqr_linear, GCache_complex, GCache_complex_index, CLMCache3D = zernike_cache
+
+    # First calculate particle centroid/radius
+    shape = particle.shape
+
+    xyz_sample = {
+        'X_sample': np.arange(shape[0] + 1),
+        'Y_sample': np.arange(shape[1] + 1),
+        'Z_sample': np.arange(shape[2] + 1)
+    }
+
+    volume_mass, center, _ = z.calculate_bbox_moment(
+        particle,
+        1,
+        xyz_sample
+    )
+
+    # Same normalization as ZMPY3D_CLI_ZM
+    average_radius, max_radius = z.calculate_molecular_radius(
+        particle,
+        center,
+        volume_mass,
+        1.8
+    )
+
+    # Normalize coordinates relative to particle
+    sphere_xyz_sample = z.get_bbox_moment_xyz_sample(
+        center,
+        average_radius,
+        shape
+    )
+
+    # Geometric moments
+    _, _, bbox_moment = z.calculate_bbox_moment(
+        particle,
+        max_order,
+        sphere_xyz_sample
+    )
+
+    # Zernike moments
+    z_scaled, z_raw = z.calculate_bbox_moment_2_zm(
+        max_order,
+        GCache_complex,
+        GCache_pqr_linear,
+        GCache_complex_index,
+        CLMCache3D,
+        bbox_moment
+    )
+
+    # Rotation-invariant 3DZD
+    return get_descriptor_up_to_order(z_scaled, order)
+
+def int_or_none(value):
+    if value.lower() == 'none':
+        return None
+    return int(value)
+
 
 if __name__ == "__main__":
 
@@ -558,13 +662,15 @@ if __name__ == "__main__":
 
     # arguments
     parser.add_argument('-m','--model', type=str, default='implicit',
-                        help='Model used (sam, explicit, implicit)')
+                        help='Boundary detection model used (explicit, implicit)')
     parser.add_argument('-pr','--project', type=str,
                         help='Absolute project path or project name relative to working directory')
     parser.add_argument('-d','--datasets', type=str, nargs='+', default=None,
-                        help='List ofabsolute dataset paths')
+                        help='List of absolute dataset paths')
     parser.add_argument('-ld','--labelDatasets', type=str, nargs='+', default=None,
                         help='List of pre-calculated absolute label paths')
+    parser.add_argument('-md','--maskDatasets', type=str, nargs='+', default=None,
+                        help='List of absolute mask paths (only used for creating explicit boundary training data)')
     parser.add_argument('--sample', type=int, default=None,
                         help='If not given, calculate all')
     parser.add_argument('-s','--step', type=int, default=None,
@@ -583,16 +689,22 @@ if __name__ == "__main__":
                         help='label particles individually')
     parser.add_argument('-dc','--distances', action='store_true', default=False,
                         help='distances to centroid')
-    parser.add_argument('-mp2','--match_particles', action='store_true', default=False,
+    parser.add_argument('-mpl','--match_particles_legacy', action='store_true', default=False,
                         help='determine best particle based on distances to centroid')
+    parser.add_argument('-ze','--zernike', action='store_true', default=False,
+                        help='zernike descriptor')
+    parser.add_argument('-zo','--zernike_order', type=int, default=6,
+                        help='zernike order')
+    parser.add_argument('-mp','--match_particles', action='store_true', default=False,
+                        help='determine best particle based on zernike descriptors')
+    parser.add_argument('-nc','--n_candidates', type=int_or_none, default=1,
+                        help='number of best candidates tested ("None" uses all possible)')
     parser.add_argument('-r','--rot_dice', action='store_true', default=False,
                         help='determine best rotation dice for matched particles')
     parser.add_argument('-lmp','--label_matched_particles', action='store_true', default=False,
-                        help='determine best particle based on distances to centroid')
-    parser.add_argument('-lmp2','--label_matched_particles2', action='store_true', default=False,
-                        help='determine best particle based on distances to centroid')
+                        help='count matched particles and create file with matched particles')
     parser.add_argument('-cp','--correct_particles', action='store_true', default=False,
-                        help='determine best particle based on distances to centroid')
+                        help='correct particles using majority voting')
     parser.add_argument('-ma','--matched_area', action='store_true', default=False,
                         help='determine size of matched area')
     parser.add_argument('-f','--fill_labels', action='store_true', default=False,
@@ -609,8 +721,8 @@ if __name__ == "__main__":
                         help='batch size')
     parser.add_argument('-e','--epochs', type=int, default=100,
                         help='epochs the network is trained')
-    parser.add_argument('-z','--zoom_factors', type=float, nargs='+', default=None,
-                       help='if provided it must include all datasets (e.g. 0.5 1.0 1.0 for three samples)')
+    parser.add_argument('-ups','--use_previous_shape', action='store_true', default=False,
+                        help='use previous shape when merging with previous labels')
     parser.add_argument('-mps','--min_particle_size', type=int, default=1000,
                         help='minimum size (in pixels) for connected components. Objects smaller than this threshold are removed')
     bm = parser.parse_args()
@@ -785,9 +897,6 @@ if __name__ == "__main__":
             if not os.path.exists(path_to_result):
                 print('Dataset:', os.path.basename(img_path))
 
-                if bm.zoom_factors:
-                    print("Zoom factor:", bm.zoom_factors[i])
-
                 if not os.path.exists(path_to_boundaries) and not label_path:
 
                     # determin number of available GPUs
@@ -808,6 +917,26 @@ if __name__ == "__main__":
                     # move result
                     shutil.move(tmp_path, path_to_boundaries)
 
+                # determine target shape
+                old_path = None
+                zoom_factors = None
+                if os.path.exists(BASE+f'/step={bm.step-1}/corr{i+1}.nrrd'):
+                    old_path = BASE+f'/step={bm.step-1}/corr{i+1}.nrrd'
+                elif os.path.exists(BASE+f'/step={bm.step-1}/match{i+1}.nrrd'):
+                    old_path = BASE+f'/step={bm.step-1}/match{i+1}.nrrd'
+                if old_path:
+                    matched,_ = load_data(old_path)
+                    new_shape = TiffInfo(path_to_boundaries).shape
+                    print(f'Oldsize: {matched.shape}, Newsize: {new_shape}')
+                    if bm.use_previous_shape:
+                        target_shape = matched.shape
+                    else:
+                        target_shape = new_shape
+
+                    # downsample new data inside label_particles
+                    if bm.use_previous_shape and any(t < s for t, s in zip(target_shape, new_shape)):
+                        zoom_factors = [t / s for t, s in zip(target_shape, new_shape)]
+
                 # particle separation
                 from biomedisa.particles import label_particles
                 labeled_array = label_particles(
@@ -815,23 +944,27 @@ if __name__ == "__main__":
                     mask_path = path_to_mask,
                     result_path=path_to_result,
                     min_particle_size=bm.min_particle_size,
-                    zoom_factor=(bm.zoom_factors[i] if bm.zoom_factors else None),
+                    zoom_factor=zoom_factors,
                     label_path=label_path)
 
-                # combine with corrected particles from previous step
-                old_path = None
-                if os.path.exists(BASE+f'/step={bm.step-1}/corr{i+1}.nrrd'):
-                    old_path = BASE+f'/step={bm.step-1}/corr{i+1}.nrrd'
-                elif os.path.exists(BASE+f'/step={bm.step-1}/match{i+1}.nrrd'):
-                    old_path = BASE+f'/step={bm.step-1}/match{i+1}.nrrd'
+                # combine with particles from previous step
                 if old_path:
-                    matched,_ = load_data(old_path)
+                    # resize new labels or previous labels to target shape
+                    if bm.use_previous_shape:
+                        if labeled_array.shape != target_shape:
+                            zoom_factors = [t / s for t, s in zip(target_shape, labeled_array.shape)]
+                            labeled_array = ndimage.zoom(labeled_array, zoom_factors, order=0)
+                    else:
+                        if matched.shape != target_shape:
+                            zoom_factors = [t / s for t, s in zip(target_shape, matched.shape)]
+                            matched = ndimage.zoom(matched, zoom_factors, order=0)
+
+                    # ensure matching shapes
+                    if labeled_array.shape != matched.shape:
+                        raise ValueError(f'Shape mismatch: {labeled_array.shape} vs {matched.shape}')
+
                     m1_max = np.amax(matched)
                     m2_max = np.amax(labeled_array)
-                    print(f'Oldsize: {matched.shape}, Newsize: {labeled_array.shape}')
-                    if matched.shape != labeled_array.shape:
-                        zoom_factors = [t / s for t, s in zip(labeled_array.shape, matched.shape)]
-                        matched = ndimage.zoom(matched, zoom_factors, order=0)
                     if 255 < int(m1_max) + int(m2_max) <= 65535:
                         matched = matched.astype(np.uint16)
                         labeled_array = labeled_array.astype(np.uint16)
@@ -843,6 +976,7 @@ if __name__ == "__main__":
                     labeled_array[labeled_array>0] += m1_max
                     labeled_array[matched>0] = matched[matched>0]
                     save_data(path_to_result, labeled_array)
+                    print(f'Merged with previous result: {old_path}')
                 else:
                     print('No previous result merged.')
 
@@ -928,7 +1062,7 @@ if __name__ == "__main__":
     #=======================================================================================
     # match particles using distances to centroid
     #=======================================================================================
-    if bm.match_particles:
+    if bm.match_particles_legacy:
         TIC = time.time()
 
         for i1 in range(1,n_datasets):
@@ -955,8 +1089,12 @@ if __name__ == "__main__":
                     if rank==0:
                         print("Using previous mappings:", pre_mappings_path)
 
-                # distance matrix
-                best_mse = -np.ones(len(l1), dtype=np.int32)
+                # number of candidates retained for rotation matching
+                if bm.n_candidates is None:
+                    bm.n_candidates = len(l2)
+
+                # candidate indices, ordered from lowest to highest MSE
+                best_mse = -np.ones((len(l1), bm.n_candidates), dtype=np.int32)
 
                 # loop over particles
                 for k in range(l1.size):
@@ -984,7 +1122,8 @@ if __name__ == "__main__":
                     for i in range(len(bins1)):
                         ncounts1[bins1[i]] = counts1[i]
 
-                    min_error = np.inf
+                    candidate_errors = []
+
                     for l in range(l2.size):
 
                         val2 = l2[l]
@@ -1010,9 +1149,13 @@ if __name__ == "__main__":
                             # mean squared error
                             error = np.mean((ncounts1 - ncounts2)**2)
 
-                            if error < min_error:
-                                min_error = error
-                                best_mse[k] = l
+                            candidate_errors.append((error, l))
+
+                    # retain the X candidates with lowest MSE
+                    candidate_errors.sort(key=lambda x: x[0])
+
+                    for j, (_, l) in enumerate(candidate_errors[:bm.n_candidates]):
+                        best_mse[k, j] = l
 
                 # gather results
                 comm.Barrier()
@@ -1028,7 +1171,165 @@ if __name__ == "__main__":
 
                 # save errors
                 if rank==0:
-                    np.save(f'{path_to_meta}/mse{i1}{i2}.npy', best_mse)
+                    np.save(f'{path_to_meta}/best_candidates{i1}{i2}.npy', best_mse)
+
+        # print calculation time
+        if rank==0:
+            print('Calculation Time:', int(round(time.time() - TIC)), 'sec')
+
+    #=======================================================================================
+    # calculate Zernike descriptors
+    #=======================================================================================
+    if bm.zernike:
+
+        zernike_cache = load_zernike_cache(MAX_ORDER)
+
+        # iterate over datasets
+        for sample_i in range(n_datasets):
+            if bm.sample is None or bm.sample == sample_i:
+                TIC = time.time()
+
+                # load particles
+                convert_to_zarr(f'{path_to_dir}/result{sample_i+1}.nrrd')
+                zarr_store = f'{path_to_dir}/result{sample_i+1}.nrrd.zarr'
+                particles = zarr.open(zarr_store, mode='r')
+
+                # load label values
+                labels = np.load(f'{path_to_meta}/labels{sample_i+1}.npy')
+
+                # load bounding boxes
+                bounding_boxes = np.load(f'{path_to_meta}/bounding_boxes{sample_i+1}.npy')
+
+                # Calculate descriptors
+                descriptors = [None] * labels.size
+                print('Numbers:', len(labels))
+                for i in range(labels.size):
+                    value = labels[i]
+
+                    # extract binary particle
+                    argmin_z, argmax_z, argmin_y, argmax_y, argmin_x, argmax_x = bounding_boxes[value-1]
+                    p1 = np.zeros((argmax_z - argmin_z, argmax_y - argmin_y, argmax_x - argmin_x), dtype=np.uint8)
+                    subvolume = particles[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x]
+                    p1[subvolume == value] = 1
+
+                    # calculate rotation-invariant Zernike descriptor
+                    descriptors[i] = zernike_descriptor(p1, zernike_cache, bm.zernike_order, max_order=MAX_ORDER)
+
+                # save descriptors
+                descriptors = np.asarray(descriptors, dtype=np.float64)
+                print('Descriptor shape:', descriptors.shape)
+                np.save(f'{path_to_meta}/zernike{sample_i+1}_order={bm.zernike_order}.npy', descriptors)
+
+                # remove temporary zarr files
+                shutil.rmtree(f'{path_to_dir}/result{sample_i+1}.nrrd.zarr')
+
+                # print calculation time
+                print('Zernike descriptors:', int(round(time.time() - TIC)), 'sec')
+
+    #=======================================================================================
+    # match particles using rotation-invariant 3D Zernike descriptors
+    #=======================================================================================
+    if bm.match_particles:
+
+        TIC = time.time()
+
+        for i1 in range(1, n_datasets):
+            for i2 in range(i1 + 1, n_datasets + 1):
+                if bm.sample is None or bm.sample == int(f'{i1}{i2}'):
+
+                    # load Zernike descriptors
+                    zernike1 = np.load(f'{path_to_meta}/zernike{i1}_order={bm.zernike_order}.npy', allow_pickle=True)
+                    zernike2 = np.load(f'{path_to_meta}/zernike{i2}_order={bm.zernike_order}.npy', allow_pickle=True)
+
+                    # load label values
+                    l1 = np.load(f'{path_to_meta}/labels{i1}.npy')
+                    l2 = np.load(f'{path_to_meta}/labels{i2}.npy')
+
+                    # load label sizes
+                    n1 = np.load(f'{path_to_meta}/sizes{i1}.npy')
+                    n2 = np.load(f'{path_to_meta}/sizes{i2}.npy')
+
+                    # load previous mappings
+                    mappings = None
+                    pre_mappings_path = f'{path_to_meta}/mappings2_order={bm.zernike_order}.npy'.replace(f'step={bm.step}', f'step={bm.step-1}')
+                    if os.path.exists(pre_mappings_path):
+                        mappings = np.load(pre_mappings_path)
+                        if rank==0:
+                            print("Using previous mappings:", pre_mappings_path)
+
+                    # number of candidates retained for rotation matching
+                    if bm.n_candidates is None:
+                        bm.n_candidates = len(l2)
+
+                    # candidate indices, ordered from lowest to highest distance
+                    best_zernike = -np.ones((len(l1), bm.n_candidates), dtype=np.int32)
+
+                    # labels in dataset i2 that are already matched to dataset i1
+                    matched_labels = set()
+                    if mappings is not None:
+                        matched_labels = set(mappings[(mappings[:, i1-1] > 0) & (mappings[:, i2-1] > 0), i2-1])
+
+                    # loop over particles
+                    for k in range(rank, l1.size, nprocs):
+
+                        val1 = l1[k]
+                        size1 = n1[k]
+                        descriptor1 = zernike1[k]
+
+                        min_distance = np.inf
+                        candidate_distances = []
+
+                        for l in range(l2.size):
+
+                            val2 = l2[l]
+                            size2 = n2[l]
+
+                            # disregard previously matched particles
+                            #if mappings is not None and val2 in mappings[:, i2-1]:
+                            #    arg = np.argwhere(mappings[:, i2-1] == val2)[0][0]
+                            #    if mappings[arg, i1-1] > 0:
+                            #        continue
+
+                            # disregard previously matched particles
+                            if val2 in matched_labels:
+                                continue
+
+                            # candidate selection based on particle volume
+                            if size1 - 0.1 * size1 < size2 < size1 + 0.1 * size1:
+
+                                descriptor2 = zernike2[l]
+
+                                # Zernike descriptor distance
+                                distance = np.linalg.norm(descriptor1 - descriptor2)
+
+                                if bm.n_candidates > 1:
+                                    candidate_distances.append((distance, l))
+                                elif distance < min_distance:
+                                    min_distance = distance
+                                    best_zernike[k,0] = l
+
+                        # retain the X candidates with lowest distance
+                        if bm.n_candidates > 1:
+                            candidate_distances.sort(key=lambda x: x[0])
+                            for j, (_, l) in enumerate(candidate_distances[:bm.n_candidates]):
+                                best_zernike[k, j] = l
+
+                    # Combine results across ranks
+                    if rank == 0:
+                        result = np.empty_like(best_zernike)
+                    else:
+                        result = None
+                    comm.Barrier()
+                    comm.Reduce(
+                        best_zernike,
+                        result,
+                        op=MPI.MAX,
+                        root=0
+                    )
+
+                    # save candidate indices
+                    if rank==0:
+                        np.save(f'{path_to_meta}/best_candidates{i1}{i2}_order={bm.zernike_order}.npy', result)
 
         # print calculation time
         if rank==0:
@@ -1039,12 +1340,9 @@ if __name__ == "__main__":
     #=======================================================================================
     if bm.rot_dice:
       TIC = time.time()
+
       # number of GPUs
       npgus = get_gpu_count()
-
-      # refine all rotations (for example when using larger label data in second run)
-      #refine = True if '--refine' in sys.argv else False
-      refine = False
 
       # create zarr files
       if rank==0:
@@ -1056,6 +1354,7 @@ if __name__ == "__main__":
       for i1 in range(1,n_datasets):
         for i2 in range(i1+1,n_datasets+1):
           if bm.sample==None or bm.sample==int(f'{i1}{i2}'):
+
             # open particles
             result1 = zarr.open(f'{path_to_dir}/result{i1}.nrrd.zarr', mode='r')
             result2 = zarr.open(f'{path_to_dir}/result{i2}.nrrd.zarr', mode='r')
@@ -1073,13 +1372,13 @@ if __name__ == "__main__":
             bounding_boxes2 = np.load(f'{path_to_meta}/bounding_boxes{i2}.npy')
 
             # load errors
-            best_mse = np.load(f'{path_to_meta}/mse{i1}{i2}.npy')
+            best_candidates = np.load(f'{path_to_meta}/best_candidates{i1}{i2}_order={bm.zernike_order}.npy')
 
             # allocate rotations array
             rotations = np.zeros((int(np.amax(labels1))+1, 7))
 
             # load previous rotations
-            pre_rotations_path = f'{path_to_meta}/rotations{i1}{i2}.npy'.replace(f'step={bm.step}', f'step={bm.step-1}')
+            pre_rotations_path = f'{path_to_meta}/rotations{i1}{i2}_order={bm.zernike_order}.npy'.replace(f'step={bm.step}', f'step={bm.step-1}')
             if os.path.exists(pre_rotations_path):
                 pre_rotations = np.load(pre_rotations_path)
                 m1_max = np.amax(pre_rotations[:,0])
@@ -1095,19 +1394,15 @@ if __name__ == "__main__":
                   # get argument of result label
                   #arg1 = np.argwhere(labels1==result_val1)[0][0]
 
-                  # get best matching particle based on best squared error
-                  arg2 = best_mse[arg1]
-                  result_val2 = labels2[arg2]
-
                   # copy previous rotation
                   if os.path.exists(pre_rotations_path) and result_val1<=m1_max and pre_rotations[result_val1,2] >= 0.90:
                       rotations[result_val1] = pre_rotations[result_val1]
 
                   # find rotation match
-                  else: #if refine:
+                  else:
 
                     # no match detected because all volumes were too different
-                    if best_mse[arg1]<0:# or sizes1[arg1]>2000000000 or sizes2[arg2]>2000000000: #TODO remove
+                    if best_candidates[arg1,0] < 0:
                         rot_dice, best_alpha, best_beta, best_gamma, result_val2 = 0, 0, 0, 0, 0
                         output = np.array([result_val1, result_val2, rot_dice, 0, best_alpha, best_beta, best_gamma])
                         print(rank, f'{arg1+1}/{labels1.size}', result_val1, f'RotDice: {round(rot_dice,4)}', 'NO MATCH')
@@ -1121,45 +1416,36 @@ if __name__ == "__main__":
                         p1_size = np.sum(p1)
 
                         # scale large particles
-                        max_size = 10000 # half of the 63h particles are smaller than 20000
-                        if p1_size > max_size and not refine: #TODO optimise threshold for particle size
+                        max_size = 10000
+                        if p1_size > max_size: #TODO optimise threshold for particle size
                             p1_full = p1.copy()
                             zoom_factor = (max_size / p1_size)**(1/3)
                             p1 = ndimage.zoom(p1, zoom_factor, order=0)
 
-                        # initialize rotation
-                        alpha = None
-                        beta = None
-                        gamma = None
-                        rot_dice = None
+                        # defaults in case none of the candidates reaches the threshold
+                        rot_dice = 0
+                        best_alpha = 0
+                        best_beta = 0
+                        best_gamma = 0
+                        result_val2 = 0
 
-                        # refine previous rotation
-                        #if refine and os.path.exists(path_to_result):
-                        #    data = np.load(path_to_result)
-                        #    rot_dice = data[2]
-                        #    if rot_dice > 0.9:
-                        #        alpha, beta, gamma = data[4:]
+                        # Try candidates in order of error/distance
+                        for candidate_number, arg2 in enumerate(best_candidates[arg1]):
 
-                        # directly use previous result
-                        if rot_dice is not None and rot_dice > 0.98 and not refine:
-                            print(rank, f'{arg1+1}/{labels1.size}', data[0], data[1], f'RotDice: {round(rot_dice,4)}')
-                            output = data
+                            # fewer than n_candidates may have been found
+                            if arg2 < 0:
+                                break
 
-                        # skip refine for bad particles
-                        elif refine and rot_dice is not None and rot_dice < 0.9:
-                            print(rank, f'{arg1+1}/{labels1.size}', data[0], data[1], f'RotDice: {round(rot_dice,4)}')
-                            output = data
+                            result_val2_candidate = labels2[arg2]
 
-                        # calculate best rotation dice
-                        else:
                             # fill best matching particle
-                            argmin_z, argmax_z, argmin_y, argmax_y, argmin_x, argmax_x = bounding_boxes2[result_val2-1]
+                            argmin_z, argmax_z, argmin_y, argmax_y, argmin_x, argmax_x = bounding_boxes2[result_val2_candidate-1]
                             p2 = np.zeros((argmax_z-argmin_z,argmax_y-argmin_y,argmax_x-argmin_x), dtype=np.uint8)
-                            p2[result2[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x]==result_val2]=1
+                            p2[result2[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x]==result_val2_candidate]=1
                             #p2 = fill_fast(p2)
 
                             # scale large particles
-                            if p1_size > max_size and not refine:
+                            if p1_size > max_size:
                                 p2_full = p2.copy()
                                 p2 = ndimage.zoom(p2, zoom_factor, order=0)
                             #else: # scale particles to the same size
@@ -1167,15 +1453,27 @@ if __name__ == "__main__":
                             #    p2 = ndimage.zoom(p2, zoom_factor, order=0)
 
                             # calculate best rotation dice
-                            rot_dice, best_alpha, best_beta, best_gamma = rotation_dice(p1, p2, alpha, beta, gamma, rank % npgus)
+                            candidate_dice, candidate_alpha, candidate_beta, candidate_gamma = rotation_dice(p1, p2, None, None, None, rank % npgus)
 
                             # refine sufficiently matched large particles
-                            if p1_size > max_size and not refine and rot_dice>0.9:
-                                rot_dice, best_alpha, best_beta, best_gamma = rotation_dice(p1_full, p2_full, best_alpha, best_beta, best_gamma, rank % npgus) #TODO increase range
+                            if p1_size > max_size and candidate_dice>=0.9:
+                                candidate_dice, candidate_alpha, candidate_beta, candidate_gamma = rotation_dice(p1_full, p2_full, candidate_alpha, candidate_beta, candidate_gamma, rank % npgus) #TODO increase range
 
-                            # prepare result
-                            output = np.array([result_val1, result_val2, rot_dice, p1_size, best_alpha, best_beta, best_gamma])
-                            print(rank, f'{arg1+1}/{labels1.size}', result_val1, result_val2, f'RotDice: {round(rot_dice,4)}')
+                            # Keep this result
+                            rot_dice = candidate_dice
+                            best_alpha = candidate_alpha
+                            best_beta = candidate_beta
+                            best_gamma = candidate_gamma
+                            result_val2 = result_val2_candidate
+
+                            # stop as soon as a candidate is accepted
+                            if rot_dice >= 0.90:
+                                break
+
+                        # prepare result
+                        output = np.array([result_val1, result_val2, rot_dice, p1_size, best_alpha, best_beta, best_gamma])
+                        candidate_str = f'Candidate: {candidate_number + 1} ' if best_candidates.shape[1] > 1 else ''
+                        print(rank, f'{arg1 + 1}/{labels1.size}', result_val1, result_val2, f'{candidate_str}RotDice: {rot_dice:.4f}')
 
                     # save results
                     rotations[result_val1] = output
@@ -1196,7 +1494,7 @@ if __name__ == "__main__":
 
             # save rotations
             if rank==0:
-                np.save(f'{path_to_meta}/rotations{i1}{i2}.npy', rotations)
+                np.save(f'{path_to_meta}/rotations{i1}{i2}_order={bm.zernike_order}.npy', rotations)
 
       # remove zarr files
       comm.Barrier()
@@ -1212,178 +1510,11 @@ if __name__ == "__main__":
     #=======================================================================================
     if bm.label_matched_particles:
 
-        labels1 = np.load(f'{path_to_meta}/labels1.npy')
-        labels2 = np.load(f'{path_to_meta}/labels2.npy')
-
-        rotations12 = np.load(f'{path_to_meta}/rotations12.npy')
-        if n_datasets==3:
-            rotations13 = np.load(f'{path_to_meta}/rotations13.npy')
-            rotations23 = np.load(f'{path_to_meta}/rotations23.npy')
-
-        threshold = 0.90
-        mappings = np.zeros((labels1.size, 5)) #1,12,13,2,23
-        matchedAreas1 = np.zeros(labels1.size)
-        corrupted_files = 0
-        inconsistent_matches = 0
-        for i, l in enumerate(labels1):
-
-            # mapping 1->2
-            _, result_val12, rot_dice12, p1_size,_,_,_ = rotations12[l]
-            if rot_dice12 >= threshold:
-                mappings[i,0]=l
-                mappings[i,1]=result_val12
-                matchedAreas1[i]=p1_size
-
-            # mapping 1->3
-            if n_datasets==3:
-                _, result_val13, rot_dice13, p1_size,_,_,_ = rotations13[l]
-                if rot_dice13 >= threshold:
-                    mappings[i,0]=l
-                    mappings[i,2]=result_val13
-                    matchedAreas1[i]=p1_size
-
-        # check for multiple assignments
-        lv,ln = np.unique(mappings[:,1], return_counts=True)
-        ln = ln[lv!=0]
-        if np.any(ln>1):
-            print('Inconsistent assignments on dataset 2')
-        lv,ln = np.unique(mappings[:,2], return_counts=True)
-        ln = ln[lv!=0]
-        if np.any(ln>1):
-            print('Inconsistent assignments on dataset 3')
-
-        # mapping 2->3
-        if n_datasets==3:
-            counter = 0
-            n_particles = mappings.shape[0]
-            matchedAreas2 = np.zeros(labels2.size)
-            for i, l in enumerate(labels2):
-                _, result_val23, rot_dice23, p2_size,_,_,_ = rotations23[l]
-                if rot_dice23 >= threshold:
-                    # additional particles
-                    if l not in mappings[:,1] and result_val23 not in mappings[:,2]:
-                        mappings = np.append(mappings, np.array([0, 0, 0, l, result_val23]).reshape(1,5), axis=0)
-                        counter += 1
-                        matchedAreas2[i]=p2_size
-                    # add match to existing mapping
-                    else:
-                        for j in range(n_particles):
-                            if mappings[j,1]==l or mappings[j,2]==result_val23:
-                                # warn if particles were matched inconsistently and remove all links
-                                if mappings[j,1]==l and mappings[j,2]>0 and mappings[j,2]!=result_val23:
-                                    print('Inconsistent match 1,3 and 2,3')
-                                    print(mappings[j], l, result_val23)
-                                    inconsistent_matches += 1
-                                    # remove links
-                                    mappings[j]=0
-
-                                elif mappings[j,2]==result_val23 and mappings[j,1]>0 and mappings[j,1]!=l:
-                                    print('Inconsistent match 1,2 and 2,3')
-                                    print(mappings[j], l, result_val23)
-                                    inconsistent_matches += 1
-                                    # remove links
-                                    mappings[j]=0
-
-                                # add match if no inconsistencies detected
-                                else:
-                                    mappings[j,3]=l
-                                    mappings[j,4]=result_val23
-
-            # additional particles
-            print('Additional 1 (only 2->3):', counter)
-            print('Additional area:', int(np.sum(matchedAreas2)))
-
-        # monitor results
-        print('Corrupted files:', corrupted_files)
-        print('Inconsistent matches:', inconsistent_matches)
-        print('Matched area:', int(np.sum(matchedAreas1)))
-
-        # delete empty rows
-        rows_to_delete = []
-        for i,l in enumerate(labels1):
-            if np.sum(mappings[i])==0:
-                rows_to_delete.append(i)
-        mappings = np.delete(mappings, rows_to_delete, axis=0)
-
-        # sort mappings according to number of detections (5,4,3,2)
-        m2 = np.zeros_like(mappings)
-        i = 0
-        for n in range(5,1,-1):
-            for k in range(mappings.shape[0]):
-                if np.sum(mappings[k]>0)==n:
-                    m2[i] = mappings[k]
-                    mappings[k]=0
-                    i += 1
-
-        # save mappings
-        mappings = m2.copy()
-        np.save(f'{path_to_meta}/mappings.npy', mappings)
-
-        # label matched particles
-        for i in range(n_datasets):
-            labels = np.load(f'{path_to_meta}/labels{i+1}.npy')
-            result,_ = load_data(f'{path_to_dir}/result{i+1}.nrrd')
-            print('Sample:', i+1)
-            print('Shape:', result.shape)
-            counter = 0
-            labels_array = np.zeros(int(np.amax(labels))+1, np.uint64)
-            for l in labels: #1,12,13,2,23
-                if l in mappings[:,i] or (i==1 and l in mappings[:,3]) or (i==2 and l in mappings[:,4]):
-                    labels_array[l]=1
-                    counter += 1
-            print('Total number of labels:', labels.size)
-            print('Matched particles:', counter)
-            print('Unmatched labels:', labels.size - counter)
-            result = matched_particles(result, labels_array)
-            save_data(f'{path_to_dir}/match{i+1}.nrrd', result)
-
-            # additional matches
-            if n_datasets==3 and i==0: # 1->2 (3->1, 3->2)
-                counter = 0
-                result,_ = load_data(f'{path_to_dir}/result{i+1}.nrrd')
-                labels_array = np.zeros(int(np.amax(labels))+1, np.uint64)
-                for k in range(mappings.shape[0]):
-                    if mappings[k,0]>0 and mappings[k,1]>0 and mappings[k,2]==0 and mappings[k,3]==0 and mappings[k,4]==0:
-                        labels_array[int(mappings[k,0])]=1
-                        counter += 1
-                print('Additional 3 (only 1->2):', counter)
-                result = matched_particles(result, labels_array)
-                save_data(f'{path_to_dir}/additional3.nrrd', result)
-
-            if n_datasets==3 and i==1: # 2->3 (1->2, 1->3)
-                counter = 0
-                result,_ = load_data(f'{path_to_dir}/result{i+1}.nrrd')
-                labels_array = np.zeros(int(np.amax(labels))+1, np.uint64)
-                for k in range(mappings.shape[0]):
-                    if mappings[k,3]>0 and mappings[k,4]>0 and mappings[k,0]==0 and mappings[k,1]==0 and mappings[k,2]==0:
-                        labels_array[int(mappings[k,3])]=1
-                        counter += 1
-                print('Additional 1 (only 2->3):', counter)
-                result = matched_particles(result, labels_array)
-                save_data(f'{path_to_dir}/additional1.nrrd', result)
-
-            if n_datasets==3 and i==2: # 3->1 (2->1, 2->3)
-                counter = 0
-                result,_ = load_data(f'{path_to_dir}/result{i+1}.nrrd')
-                labels_array = np.zeros(int(np.amax(labels))+1, np.uint64)
-                for k in range(mappings.shape[0]):
-                    if mappings[k,0]>0 and mappings[k,2]>0 and mappings[k,1]==0 and mappings[k,3]==0 and mappings[k,4]==0:
-                        labels_array[int(mappings[k,2])]=1
-                        counter += 1
-                print('Additional 2 (only 3->1):', counter)
-                result = matched_particles(result, labels_array)
-                save_data(f'{path_to_dir}/additional2.nrrd', result)
-
-    #=======================================================================================
-    # label matched particles II
-    #=======================================================================================
-    if bm.label_matched_particles2:
-
         # load rotations
         rotations = {}
         for i in range(1, n_datasets):
             for j in range(i+1, n_datasets+1):
-                fname = f'{path_to_meta}/rotations{i}{j}.npy'
+                fname = f'{path_to_meta}/rotations{i}{j}_order={bm.zernike_order}.npy'
                 rotations[(i, j)] = np.load(fname)
 
         # load labels
@@ -1462,7 +1593,7 @@ if __name__ == "__main__":
         mappings = mappings[order]
 
         # save mappings
-        np.save(f'{path_to_meta}/mappings2.npy', mappings)
+        np.save(f'{path_to_meta}/mappings2_order={bm.zernike_order}.npy', mappings)
 
         # total matched particles
         print("Total matched particles across >50%:", np.sum(counts >= n_datasets//2+1))
@@ -1491,7 +1622,7 @@ if __name__ == "__main__":
     #=======================================================================================
     if bm.matched_area:
         # mappings
-        mappings = np.load(f'{path_to_meta}/mappings2.npy')
+        mappings = np.load(f'{path_to_meta}/mappings2_order={bm.zernike_order}.npy')
 
         # Particles identified in at least two scans
         valid_particles = np.sum(mappings > 0, axis=1) >= 2
@@ -1913,17 +2044,32 @@ if __name__ == "__main__":
         imwrite(BASE+'/validation_img.tif',val_img)
 
         # create training labels
-        labels = np.zeros((0, max_y, max_x), np.uint16)
-        val_labels = np.zeros((0, max_y, max_x), np.uint16)
+        if bm.model == 'explicit':
+            labels = -np.ones((0, max_y, max_x, 2), np.int8)
+            val_labels = -np.ones((0, max_y, max_x, 2), np.int8)
+        else:
+            labels = np.zeros((0, max_y, max_x), np.uint16)
+            val_labels = np.zeros((0, max_y, max_x), np.uint16)
 
-        for labels_path in bm.labelDatasets:
+        for i, labels_path in enumerate(bm.labelDatasets):
             print('Label:', labels_path)
             label = load_data(labels_path)[0]
-            label = label_in_ascending_order(label)
-            print(label.shape, label.dtype)
-            print('Max label value:', label.max())
-            zsh, ysh, xsh = label.shape
-            tmp = np.zeros((zsh, max_y, max_x), np.uint16)
+
+            if bm.model == 'explicit':
+                mask_path = bm.maskDatasets[i]
+                print('Mask:', mask_path)
+                mask = load_data(mask_path)[0]
+                label = create_boundary_labels(label, mask)
+                print(label.shape)
+                zsh, ysh, xsh, _ = label.shape
+                tmp = -np.ones((zsh, max_y, max_x, 2), np.int8)
+            else:
+                label = label_in_ascending_order(label)
+                print(label.shape, label.dtype)
+                print('Max label value:', label.max())
+                zsh, ysh, xsh = label.shape
+                tmp = np.zeros((zsh, max_y, max_x), np.uint16)
+
             tmp[:,:ysh,:xsh] = label
             min_z, max_z = int(zsh*0.2), int(zsh*0.4)
             labels = np.append(labels, tmp[:min_z], axis=0)
@@ -1931,8 +2077,12 @@ if __name__ == "__main__":
             val_labels = np.append(val_labels, tmp[min_z:max_z], axis=0)
 
         # save training label
-        save_data(BASE+'/training_labels.nrrd',labels)
-        save_data(BASE+'/validation_labels.nrrd',val_labels)
+        if bm.model == 'explicit':
+            np.save(BASE+'/training_labels.npy',labels)
+            np.save(BASE+'/validation_labels.npy',val_labels)
+        else:
+            save_data(BASE+'/training_labels.nrrd',labels)
+            save_data(BASE+'/validation_labels.nrrd',val_labels)
 
     #=======================================================================================
     # train
@@ -1951,14 +2101,18 @@ if __name__ == "__main__":
         val_img = load_data(bm.datasets[1])[0]
 
         # load label data
-        labels = load_data(bm.labelDatasets[0])[0]
-        val_label = load_data(bm.labelDatasets[1])[0]
+        if bm.model == 'explicit':
+            labels = np.load(bm.labelDatasets[0])
+            val_label = np.load(bm.labelDatasets[1])
+        else:
+            labels = load_data(bm.labelDatasets[0])[0]
+            val_label = load_data(bm.labelDatasets[1])[0]
 
         # implicit or explicit boundary detection
-        if bm.model == 'implicit':
-            separation, ignore_mask = True, False
+        if bm.model == 'explicit':
+            separation, ignore_mask, balance = False, True, True
         else:
-            separation, ignore_mask = False, True
+            separation, ignore_mask, balance = True, False, False
 
         # train network
         deep_learning(images, labels, train=True, patch_normalization=True,
@@ -1968,5 +2122,5 @@ if __name__ == "__main__":
             val_img_data=val_img, val_label_data=val_label, epochs=bm.epochs,
             x_patch=bm.patch_size, y_patch=bm.patch_size, z_patch=bm.patch_size, batch_size=batch_size,
             stride_size=bm.stride_size, validation_stride_size=bm.patch_size,
-            separation=separation, ignore_mask=ignore_mask)
+            separation=separation, ignore_mask=ignore_mask, balance=balance)
 

@@ -83,7 +83,7 @@ def unique(arr, return_counts=False):
     if np.issubdtype(arr.dtype, np.integer) and np.all(arr >= 0):
         try:
             arr = arr.ravel()
-            counts = np.zeros(int(np.amax(arr)+1), dtype=int)
+            counts = np.zeros(int(np.amax(arr))+1, dtype=int)
             @numba.jit(nopython=True)
             def __unique__(arr, size, counts):
                 for k in range(size):

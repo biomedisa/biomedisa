@@ -33,6 +33,52 @@ from scipy import ndimage
 import numpy as np
 import time
 
+def resolve_label_mapping(mapping):
+    resolved = np.full(len(mapping), -1, dtype=np.int64)
+    resolved[0] = 0
+
+    for start in range(1, len(mapping)):
+        if resolved[start] >= 0:
+            continue
+
+        path = []
+        positions = {}
+        current = start
+
+        while True:
+            if resolved[current] >= 0:
+                target = resolved[current]
+                break
+
+            if current in positions:
+                # Cycle: keep the smallest label
+                target = min(path[positions[current]:])
+                break
+
+            positions[current] = len(path)
+            path.append(current)
+
+            if mapping[current] == current:
+                target = current
+                break
+
+            current = int(mapping[current])
+
+        for value in path:
+            resolved[value] = target
+
+    return resolved
+
+@numba.jit(nopython=True)
+def apply_label_mapping(arr, mapping):
+    zsh, ysh, xsh = arr.shape
+    for k in range(zsh):
+        for l in range(ysh):
+            for m in range(xsh):
+                value = arr[k,l,m]
+                if value > 0:
+                    arr[k,l,m] = mapping[value]
+
 def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_path=None,
     header=None, result_path=None, min_particle_size=1000, zoom_factor=None, label_path=None):
     """
@@ -74,7 +120,7 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         labeled_array[boundaries>0]=0
         print('Shape:', boundaries.shape)
         del boundaries
-        print('Data loaded:', time.time() - TIC)
+        print('Data loaded:', int(time.time() - TIC), 'sec')
 
         # downsize mask
         if zoom_factor and zoom_factor!=1:
@@ -85,7 +131,7 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         s = [[[0,0,0], [0,1,0], [0,0,0]], [[0,1,0], [1,1,1], [0,1,0]], [[0,0,0], [0,1,0], [0,0,0]]]
         labeled_array = labeled_array.astype(np.uint32)
         ndimage.label(labeled_array, structure=s, output=labeled_array)
-        print('Label particles:', time.time() - TIC)
+        print('Label particles:', int(time.time() - TIC), 'sec')
 
     # downsize labels
     if zoom_factor and zoom_factor!=1:
@@ -102,7 +148,7 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         nearest_indices = init_indices(nearest_indices) # TODO: use global index and calculate z,y,x on the fly
         nearest_indices = nearest_neighbour_indices(distances, mask_data, nearest_indices)
         labeled_array = nearest_neighbour(labeled_array, mask_data, nearest_indices)
-        print('Segments refilled:', time.time() - TIC)
+        print('Segments refilled:', int(time.time() - TIC), 'sec')
 
     # sort according to size, label in ascending order, remove small particles
     TIC = time.time()
@@ -116,7 +162,7 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         if nv[0]>=min_particle_size:
             ref[int(nv[1])] = i
     labeled_array = change_label_values(labeled_array, ref)
-    print('Sorting and removing of small particles done:', time.time() - TIC)
+    print('Sorting and removing of small particles done:', int(time.time() - TIC), 'sec')
 
     # fill inclusions and pores
     TIC = time.time()
@@ -129,28 +175,59 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         if np.any(p1):
             p1 = fill_fast(p1)
             labeled_array[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x][p1==1] = value
-    print('Inclusions filled:', time.time() - TIC)
+    print('Inclusions filled:', int(time.time() - TIC), 'sec')
+
+    # fill segments up to mask
+    labeled_array_original = labeled_array.copy()
+    if not label_path:
+        TIC = time.time()
+        nearest_indices = np.zeros(((3,) + labeled_array.shape), dtype=np.uint16)
+        #ndimage.distance_transform_edt(labeled_array==0, return_distances=False, return_indices=True, indices=nearest_indices)
+        distances = np.zeros(labeled_array.shape, dtype=np.float32)
+        distances[labeled_array==0] = np.inf
+        nearest_indices = init_indices(nearest_indices) # TODO: use global index and calculate z,y,x on the fly
+        nearest_indices = nearest_neighbour_indices(distances, mask_data, nearest_indices)
+        labeled_array = nearest_neighbour(labeled_array, mask_data, nearest_indices)
+        print('Segments refilled:', int(time.time() - TIC), 'sec')
 
     # remove embeddings
     TIC = time.time()
-    total_boundary = np.zeros(int(np.amax(labeled_array))+1, dtype=np.uint32)
-    embedded_boundary = np.zeros(int(np.amax(labeled_array))+1, dtype=np.uint32)
-    total_boundary, embedded_boundary = get_boundary_sizes(labeled_array, total_boundary, embedded_boundary)
-    #label_vals = np.ones(int(np.amax(lv))+1, dtype=np.uint32)
-    embeddings = []
-    for value, total_size in enumerate(total_boundary):
-        if total_size and embedded_boundary[value] > 0.5*total_size:
-            print(value, total_size, embedded_boundary[value] / total_size)
-            #label_vals[value] = 0
-            embeddings.append(value)
-    for value in embeddings:
-        argmin_z, argmax_z, argmin_y, argmax_y, argmin_x, argmax_x = bounding_boxes[value-1]
-        p1 = labeled_array[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x]
-        new_labels = is_mostly_inside(p1, value)
-        if np.argmax(new_labels)>0 and np.amax(new_labels) > 0.5*total_size:
-            labeled_array[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x][p1==value]=np.argmax(new_labels)
-    #labeled_array = remove_small_particles2(labeled_array, label_vals)
-    print('Embeddings removed:', time.time() - TIC)
+    while True:
+        bounding_boxes = get_bounding_boxes(labeled_array)
+        max_label = int(np.amax(labeled_array))
+        total_boundary = np.zeros(max_label + 1, dtype=np.uint32)
+        embedded_boundary = np.zeros_like(total_boundary)
+        total_boundary, embedded_boundary = get_boundary_sizes(labeled_array, total_boundary, embedded_boundary)
+        embeddings = np.flatnonzero((total_boundary > 0) & (embedded_boundary > 0.5 * total_boundary))
+
+        # Initialize identity mapping
+        mapping = np.arange(max_label + 1, dtype=np.uint32)
+
+        for value in embeddings:
+            argmin_z, argmax_z, argmin_y, argmax_y, argmin_x, argmax_x = bounding_boxes[value-1]
+            p1 = labeled_array[argmin_z:argmax_z, argmin_y:argmax_y, argmin_x:argmax_x]
+            new_labels = is_mostly_inside(p1, value)
+            target = np.argmax(new_labels)
+            if target > 0 and target != value:
+                mapping[value] = target
+
+        # Resolve chains and cycles
+        mapping = resolve_label_mapping(mapping)
+
+        # Count actual changes
+        changed = np.count_nonzero(mapping != np.arange(max_label + 1))
+
+        if changed == 0:
+            break
+
+        # Apply all changes simultaneously
+        apply_label_mapping(labeled_array, mapping)
+        apply_label_mapping(labeled_array_original, mapping)
+
+        print(f'Particle labels changed: {changed}')
+
+    print('Embeddings removed:', int(time.time() - TIC), 'sec')
+    labeled_array = labeled_array_original.copy()
 
     # label in ascending order
     labeled_array = label_in_ascending_order(labeled_array)
