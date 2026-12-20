@@ -875,7 +875,7 @@ def _get_platform(bm):
     # Try CUDA if it was explicitly requested, or during auto-detection
     # when allaxis=False.
     try_cuda = bm.platform == "cuda" or (
-        bm.platform is None# and not bm.allaxis
+        bm.platform is None and not bm.allaxis
     )
 
     if try_cuda:
