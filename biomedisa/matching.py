@@ -2110,17 +2110,17 @@ if __name__ == "__main__":
 
         # implicit or explicit boundary detection
         if bm.model == 'explicit':
-            separation, ignore_mask, balance = False, True, True
+            separation, ignore_mask, refinement, val_dice = False, True, True, True
         else:
-            separation, ignore_mask, balance = True, False, False
+            separation, ignore_mask, refinement, val_dice = True, False, False, False
 
         # train network
         deep_learning(images, labels, train=True, patch_normalization=True,
-            path_to_model=bm.path_to_model, scaling=False, val_dice=False,
+            path_to_model=bm.path_to_model, scaling=False, val_dice=val_dice,
             pretrained_model=bm.pretrained_model,
             flip_x=True, flip_y=True, flip_z=True, swapaxes=True,
             val_img_data=val_img, val_label_data=val_label, epochs=bm.epochs,
             x_patch=bm.patch_size, y_patch=bm.patch_size, z_patch=bm.patch_size, batch_size=batch_size,
             stride_size=bm.stride_size, validation_stride_size=bm.patch_size,
-            separation=separation, ignore_mask=ignore_mask, balance=balance)
+            separation=separation, ignore_mask=ignore_mask, refinement=refinement)
 
