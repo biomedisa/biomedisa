@@ -13,3 +13,4 @@ biomedisa_slicer_extension/biomedisa_extension/biomedisa_module/Resources/*.pth
 .ptp-sync-folder
 .ptp-sync
 .pydevproject
+/neuroglancer/client/

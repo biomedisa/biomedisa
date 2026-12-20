@@ -50,6 +50,7 @@ from biomedisa_app.models import (UploadForm, Upload, StorageForm, Profile,
 from biomedisa.mesh import init_create_mesh
 from biomedisa.features.process_image import init_process_image
 from biomedisa.features.create_slices import create_slices
+from biomedisa.features.neuroglancer import prepare_preview
 from biomedisa.features.biomedisa_helper import (load_data, save_data, id_generator,
     unique_file_path, _get_platform, smooth_img_3x3, img_to_uint8, TiffInfo)
 from biomedisa.features.django_env import post_processing, create_error_object
@@ -657,14 +658,14 @@ def move(request):
                     path_to_slices = stock_to_move.pic.path.replace("images", "sliceviewer", 1)
                     if not os.path.exists(path_to_slices):
                         q = Queue('slices', connection=Redis())
-                        job = q.enqueue_call(create_slices, args=(stock_to_move.pic.path, None,), timeout=-1)
+                        job = q.enqueue_call(prepare_preview, args=(stock_to_move.pic.path, None,), timeout=-1)
 
                     labels = Upload.objects.filter(user=request.user, project=stock_to_move.project, imageType=2)
                     if len(labels)>0:
                         path_to_slices = labels[0].pic.path.replace("images", "sliceviewer", 1)
                         if not os.path.exists(path_to_slices):
                             q = Queue('slices', connection=Redis())
-                            job = q.enqueue_call(create_slices, args=(stock_to_move.pic.path, labels[0].pic.path,), timeout=-1)
+                            job = q.enqueue_call(prepare_preview, args=(stock_to_move.pic.path, labels[0].pic.path,), timeout=-1)
 
                 elif stock_to_move.imageType == 2:
 
@@ -673,7 +674,7 @@ def move(request):
                         path_to_slices = stock_to_move.pic.path.replace("images", "sliceviewer", 1)
                         if not os.path.exists(path_to_slices):
                             q = Queue('slices', connection=Redis())
-                            job = q.enqueue_call(create_slices, args=(images[0].pic.path, stock_to_move.pic.path,), timeout=-1)
+                            job = q.enqueue_call(prepare_preview, args=(images[0].pic.path, stock_to_move.pic.path,), timeout=-1)
 
                 results = {'success':True}
 
@@ -1604,14 +1605,14 @@ def app(request):
                 path_to_slices = newimg.pic.path.replace("images", "sliceviewer", 1)
                 if not os.path.exists(path_to_slices):
                     q = Queue('slices', connection=Redis())
-                    job = q.enqueue_call(create_slices, args=(newimg.pic.path, None,), timeout=-1)
+                    job = q.enqueue_call(prepare_preview, args=(newimg.pic.path, None,), timeout=-1)
 
                 labels = Upload.objects.filter(user=request.user, project=newimg.project, imageType=2)
                 if len(labels)>0:
                     path_to_slices = labels[0].pic.path.replace("images", "sliceviewer", 1)
                     if not os.path.exists(path_to_slices):
                         q = Queue('slices', connection=Redis())
-                        job = q.enqueue_call(create_slices, args=(newimg.pic.path, labels[0].pic.path,), timeout=-1)
+                        job = q.enqueue_call(prepare_preview, args=(newimg.pic.path, labels[0].pic.path,), timeout=-1)
 
             elif newimg.imageType == 2:
 
@@ -1620,7 +1621,7 @@ def app(request):
                     path_to_slices = newimg.pic.path.replace("images", "sliceviewer", 1)
                     if not os.path.exists(path_to_slices):
                         q = Queue('slices', connection=Redis())
-                        job = q.enqueue_call(create_slices, args=(images[0].pic.path, newimg.pic.path,), timeout=-1)
+                        job = q.enqueue_call(prepare_preview, args=(images[0].pic.path, newimg.pic.path,), timeout=-1)
 
             nextType = 2 if newimg.imageType == 1 else 1
             return redirect(reverse('app') + "?project=%s" %(newimg.project) + "&type=%s" %(nextType))
@@ -2199,6 +2200,7 @@ def init_random_walk(image, label):
         # create biomedisa
         bm = Biomedisa()
         bm.success = True
+        bm.allaxis = True if label.allaxis else False
 
         # get cluster information
         cluster = False

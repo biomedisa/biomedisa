@@ -84,7 +84,7 @@ def post_processing(path_to_final, time_str, server_name, remote, queue, dice=1.
         from biomedisa_app.views import send_notification
         from biomedisa.features.active_contour import init_active_contour
         from biomedisa.features.remove_outlier import init_remove_outlier
-        from biomedisa.features.create_slices import create_slices
+        from biomedisa.features.neuroglancer import prepare_preview
         from redis import Redis
         from rq import Queue
 
@@ -146,14 +146,14 @@ def post_processing(path_to_final, time_str, server_name, remote, queue, dice=1.
 
             # create slices
             q = Queue('slices', connection=Redis())
-            job = q.enqueue_call(create_slices, args=(image.pic.path, final.pic.path,), timeout=-1)
+            job = q.enqueue_call(prepare_preview, args=(image.pic.path, final.pic.path,), timeout=-1)
             if path_to_cropped_image:
                 q = Queue('slices', connection=Redis())
-                job = q.enqueue_call(create_slices, args=(path_to_cropped_image, None,), timeout=-1)
+                job = q.enqueue_call(prepare_preview, args=(path_to_cropped_image, None,), timeout=-1)
             if smooth:
-                job = q.enqueue_call(create_slices, args=(image.pic.path, smooth_obj.pic.path,), timeout=-1)
+                job = q.enqueue_call(prepare_preview, args=(image.pic.path, smooth_obj.pic.path,), timeout=-1)
             if uncertainty:
-                job = q.enqueue_call(create_slices, args=(uncertainty_obj.pic.path, None,), timeout=-1)
+                job = q.enqueue_call(prepare_preview, args=(uncertainty_obj.pic.path, None,), timeout=-1)
 
         # send notification
         send_notification(image.user.username, image.shortfilename, time_str, server_name, train, predict)

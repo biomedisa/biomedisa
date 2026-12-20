@@ -31,7 +31,7 @@ import os
 import biomedisa
 from biomedisa.features.biomedisa_helper import (load_data, save_data, unique_file_path,
     img_to_uint8, smooth_img_3x3, _error_)
-from biomedisa.features.create_slices import create_slices
+from biomedisa.features.neuroglancer import prepare_preview
 from shutil import copytree
 import numpy as np
 import argparse
@@ -254,7 +254,7 @@ def init_process_image(id, process=None):
                     copytree(path_to_source, path_to_dest, copy_function=os.link)
             elif success==0 and process == 'smooth':
                 q = Queue('slices', connection=Redis())
-                job = q.enqueue_call(create_slices, args=(path_to_result, None,), timeout=-1)
+                job = q.enqueue_call(prepare_preview, args=(path_to_result, None,), timeout=-1)
 
         # close process
         img.status = 0
