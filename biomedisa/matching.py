@@ -813,7 +813,13 @@ if __name__ == "__main__":
                 matched,_ = load_data(old_path)
 
                 # unmatched areas
-                mask = imread(BASE+f'/mask{i+1}.tif')
+                if bm.maskDatasets is not None:
+                    path_to_mask = bm.maskDatasets[i]
+                elif os.path.exists(BASE+f'/mask{i+1}.tif'):
+                    path_to_mask = BASE+f'/mask{i+1}.tif'
+                else:
+                    raise RuntimeError('No binary particle mask available.')
+                mask = imread(path_to_mask)
                 unmatched = (mask > matched).astype(np.uint8)
                 print(matched.shape, mask.shape)
                 # remove outliers
@@ -878,10 +884,14 @@ if __name__ == "__main__":
                 tmp_path = os.path.join(dirname,'final.'+basename+extension)
 
             # path to mask
-            if os.path.exists(f'{path_to_dir}/mask{i+1}.tif'):
+            if bm.maskDatasets is not None:
+                path_to_mask = bm.maskDatasets[i]
+            elif os.path.exists(f'{path_to_dir}/mask{i+1}.tif'):
                 path_to_mask = f'{path_to_dir}/mask{i+1}.tif'
-            else:
+            elif os.path.exists(BASE+f'/mask{i+1}.tif'):
                 path_to_mask = BASE+f'/mask{i+1}.tif'
+            else:
+                raise RuntimeError('No binary particle mask available.')
             print('Mask:', path_to_mask)
 
             # path to results
@@ -1632,7 +1642,13 @@ if __name__ == "__main__":
         bounding_boxes = []
         for i in range(n_datasets):
             seg = load_data(f'{path_to_dir}/match{i+1}.nrrd')[0]
-            mask = imread(BASE+f'/mask{i+1}.tif')
+            if bm.maskDatasets is not None:
+                path_to_mask = bm.maskDatasets[i]
+            elif os.path.exists(BASE+f'/mask{i+1}.tif'):
+                path_to_mask = BASE+f'/mask{i+1}.tif'
+            else:
+                raise RuntimeError('No binary particle mask available.')
+            mask = imread(path_to_mask)
             if i==0:
                 total_particle_area = np.sum(mask > 0)
             segmentations.append(seg * mask) # remove filled pores
