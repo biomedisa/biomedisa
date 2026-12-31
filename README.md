@@ -151,11 +151,11 @@ wget https://biomedisa.info/media/images/mask.large_particles_rescan_0_x4.tif
 ### Using U-Net for implicit boundary detection:
 Download a pretrained model:
 ```
-wget https://biomedisa.info/media/Quartz/model_svl_step=2.h5
+wget https://biomedisa.info/media/particles/svl_quartz_step2.h5
 ```
 Instance segmentation of individual particles using implicit boundary detection:
 ```
-python -m biomedisa.deeplearning large_particles_rescan_0_x4.tif model_svl_step=2.h5 --mask mask.large_particles_rescan_0_x4.tif -bs 512 -ext .nrrd
+python -m biomedisa.deeplearning large_particles_rescan_0_x4.tif svl_quartz_step2.h5 --mask mask.large_particles_rescan_0_x4.tif -bs 512 -ext .nrrd
 ```
 ### Using SAM backend (requires Biomedisa installation with PyTorch):
 Install SAM:

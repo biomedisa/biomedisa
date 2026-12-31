@@ -106,8 +106,8 @@ def download_model(model="sam"):
         url = "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_l_0b3195.pth"
         output_file = os.path.join(models_dir, "sam_vit_l_0b3195.pth")
     else:
-        url = "https://biomedisa.info/media/Quartz/model_svl_step=2.h5"
-        output_file = os.path.join(models_dir, "model_svl_step=2.h5")
+        url = "https://biomedisa.info/media/particles/svl_quartz_step2.h5"
+        output_file = os.path.join(models_dir, "svl_quartz_step2.h5")
 
     if not os.path.exists(output_file):
         with requests.get(url, stream=True) as r:

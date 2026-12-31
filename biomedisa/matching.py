@@ -811,7 +811,7 @@ if __name__ == "__main__":
                     path_to_mask = BASE+f'/mask{i+1}.tif'
                 else:
                     raise RuntimeError('No binary particle mask available.')
-                mask = imread(path_to_mask)
+                mask = (imread(path_to_mask) > 0).astype(np.uint8)
                 unmatched = (mask > matched).astype(np.uint8)
                 print(matched.shape, mask.shape)
                 # remove outliers
@@ -1452,7 +1452,7 @@ if __name__ == "__main__":
                 path_to_mask = BASE+f'/mask{i+1}.tif'
             else:
                 raise RuntimeError('No binary particle mask available.')
-            mask = imread(path_to_mask)
+            mask = (imread(path_to_mask) > 0).astype(np.uint8)
             if i==0:
                 total_particle_area = np.sum(mask > 0)
             segmentations.append(seg * mask) # remove filled pores

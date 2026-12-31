@@ -2062,7 +2062,7 @@ def gallery(request):
 
 # file list
 def file_list(request):
-    folder = os.path.join(MEDIA_ROOT, "Quartz")
+    folder = os.path.join(MEDIA_ROOT, "particles")
     files = []
     for filename in sorted(os.listdir(folder)):
         filepath = os.path.join(folder, filename)
