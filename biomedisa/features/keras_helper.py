@@ -764,6 +764,7 @@ class Metrics(Callback):
         self.train = train
         self.train_dice = bm.train_dice
         self.unsupervised_data = bm.unsupervised_data
+        self.ignore_mask = bm.ignore_mask
 
     def on_train_begin(self, logs={}):
         self.history = {}
@@ -778,20 +779,21 @@ class Metrics(Callback):
         if epoch % self.validation_freq == 0:
 
             result = np.zeros((*self.dim_img, self.n_classes), dtype=np.float32)
+            coverage = np.zeros(self.dim_img, dtype=bool)
 
             len_IDs = len(self.list_IDs)
-            n_batches = int(np.floor(len_IDs / self.batch_size))
-            np.random.shuffle(self.list_IDs)
+            n_batches = int(np.ceil(len_IDs / self.batch_size))
 
             # initialize validation loss
-            val_loss = 0
+            val_loss = 0.0
+            val_count = 0
 
             for batch in range(n_batches):
                 # Generate indexes of the batch
                 list_IDs_batch = self.list_IDs[batch*self.batch_size:(batch+1)*self.batch_size]
 
                 # Initialization
-                X_val = np.empty((self.batch_size, *self.dim_patch, self.n_channels), dtype=np.float32)
+                X_val = np.empty((len(list_IDs_batch), *self.dim_patch, self.n_channels), dtype=np.float32)
 
                 # Generate data
                 for i, ID in enumerate(list_IDs_batch):
@@ -811,7 +813,7 @@ class Metrics(Callback):
                     X_val[i] = tmp_X
 
                 # Prediction segmentation
-                y_predict = np.asarray(self.model.predict(X_val, verbose=0, steps=None, batch_size=self.batch_size))
+                y_predict = np.asarray(self.model.predict(X_val, verbose=0, steps=None, batch_size=len(list_IDs_batch)))
 
                 for i, ID in enumerate(list_IDs_batch):
 
@@ -821,32 +823,51 @@ class Metrics(Callback):
                     l = rest // self.dim_img[2]
                     m = rest % self.dim_img[2]
                     result[k:k+self.dim_patch[0],l:l+self.dim_patch[1],m:m+self.dim_patch[2]] += y_predict[i]
+                    coverage[k:k+self.dim_patch[0], l:l+self.dim_patch[1], m:m+self.dim_patch[2]] = True
 
                     # calculate validation loss
                     if not self.train:
-                        val_loss += categorical_crossentropy(self.label[k:k+self.dim_patch[0],l:l+self.dim_patch[1],m:m+self.dim_patch[2]], y_predict[i])
+                        loss, count = categorical_crossentropy(
+                            self.label[k:k+self.dim_patch[0], l:l+self.dim_patch[1], m:m+self.dim_patch[2]],
+                            y_predict[i], self.ignore_mask)
+                        val_loss += loss
+                        val_count += count
 
             # mean validation loss
-            val_loss /= (n_batches*self.batch_size)
+            val_loss = val_loss / val_count if val_count > 0 else 0.0
 
             # get result
-            result = np.argmax(result, axis=-1)
-            result = result.astype(np.uint8)
-            result = result.reshape(*result.shape, 1)
+            result = np.argmax(result, axis=-1).astype(np.uint8)
+
+            # extract reference segmentation
+            label = self.label[..., 0]
+
+            # combine coverage and ignore mask
+            if self.ignore_mask:
+                valid = coverage & (self.label[..., 1] > 0)
+            else:
+                valid = coverage
+
+            # extract valid voxels
+            label = label[valid]
+            result = result[valid]
 
             # calculate standard accuracy
             if not self.train:
-                accuracy = np.sum(self.label==result) / float(self.label.size)
+                accuracy = np.mean(label == result)
 
             # calculate dice score
             if self.average_dice:
                 dice = 0
                 for l in range(1, self.n_classes):
-                    dice += 2 * np.logical_and(self.label==l, result==l).sum() / float((self.label==l).sum() + (result==l).sum())
+                    intersection = np.logical_and(label == l, result == l).sum()
+                    denominator = (label == l).sum() + (result == l).sum()
+                    dice += 2 * intersection / float(denominator) if denominator > 0 else 1.0
                 dice /= float(self.n_classes-1)
             else:
-                dice = 2 * np.logical_and(self.label==result, (self.label+result)>0).sum() / \
-                       float((self.label>0).sum() + (result>0).sum())
+                intersection = np.logical_and(label == result, label > 0).sum()
+                denominator = (label > 0).sum() + (result > 0).sum()
+                dice = 2 * intersection / float(denominator) if denominator > 0 else 1.0
 
             if self.train:
                 logs['dice'] = dice
@@ -927,66 +948,6 @@ class HistoryCallback(Callback):
         # plot history in figure and save as numpy array
         save_history(self.history, self.path_to_model, self.validation_freq)
 
-class TimedCheckpoint(Callback):
-
-    def __init__(self, best_model_path, output_dir,
-                 hours=(3, 6, 12, 18, 24)):
-
-        super().__init__()
-
-        self.best_model_path = best_model_path
-        self.output_dir = output_dir
-        self.hours = sorted(hours)
-        self.saved = set()
-
-        os.makedirs(output_dir, exist_ok=True)
-
-    def on_train_begin(self, logs=None):
-        self.start_time = time.monotonic()
-        self.saved.clear()
-
-    def on_train_batch_end(self, batch, logs=None):
-        self.check_time()
-
-    def on_test_batch_end(self, batch, logs=None):
-        self.check_time()
-
-    def on_epoch_end(self, epoch, logs=None):
-        self.check_time()
-
-    def elapsed_hours(self):
-        return (time.monotonic() - self.start_time) / 3600
-
-    def check_time(self):
-
-        elapsed = self.elapsed_hours()
-
-        for h in self.hours:
-
-            if elapsed >= h and h not in self.saved:
-
-                if os.path.isfile(self.best_model_path):
-
-                    dst = os.path.join(
-                        self.output_dir,
-                        f'best_model_{h}h_' +
-                        os.path.basename(self.best_model_path)
-                    )
-
-                    shutil.copy2(self.best_model_path, dst)
-
-                    print(f'\nSaved {h}h checkpoint '
-                          f'after {elapsed:.3f} hours')
-
-                else:
-                    print(f'\nNo validated model available '
-                          f'within {h} hours')
-
-                self.saved.add(h)
-
-        if elapsed >= self.hours[-1]:
-            self.model.stop_training = True
-
 class SSLController(Callback):
     def __init__(self):
         super().__init__()
@@ -1004,7 +965,7 @@ def softmax(x):
     return probabilities
 
 @numba.jit(nopython=True)
-def categorical_crossentropy(true_labels, predicted_probs):
+def categorical_crossentropy0(true_labels, predicted_probs):
     # Clip predicted probabilities to avoid log(0) issues
     predicted_probs = np.clip(predicted_probs, 1e-7, 1 - 1e-7)
     predicted_probs = -np.log(predicted_probs)
@@ -1018,6 +979,33 @@ def categorical_crossentropy(true_labels, predicted_probs):
                 loss += predicted_probs[z,y,x,l]
     loss = loss / float(zsh*ysh*xsh)
     return loss
+
+@numba.jit(nopython=True)
+def categorical_crossentropy(true_labels, predicted_probs, ignore_mask=False):
+    zsh, ysh, xsh, _ = true_labels.shape
+    loss = 0.0
+    count = 0
+    for z in range(zsh):
+        for y in range(ysh):
+            for x in range(xsh):
+
+                # Skip ignored voxels
+                if ignore_mask and true_labels[z, y, x, 1] <= 0:
+                    continue
+
+                # Get reference label
+                l = int(true_labels[z, y, x, 0])
+
+                # Get predicted probability for reference label
+                prob = predicted_probs[z, y, x, l]
+
+                # Clip probability to avoid log(0)
+                prob = min(max(prob, 1e-7), 1.0 - 1e-7)
+
+                loss -= np.log(prob)
+                count += 1
+
+    return loss, count
 
 def dice_loss_multiclass(y_true, y_pred, smooth=1e-6, ignore_background=False): #TODO: combine in validation
     """
@@ -1168,10 +1156,11 @@ def train_segmentation(bm):
                             elif centerLabel>0 and np.any(patch!=centerLabel):
                                 list_IDs_bg.append(index)
                         elif bm.ignore_mask:
-                            if np.any(np.logical_and(patch[...,0]>0, patch[...,1]>0)):
-                                list_IDs_fg.append(index)
-                            elif np.any(patch[...,1]>0):
-                                list_IDs_bg.append(index)
+                            if np.any(patch[...,1]>0):
+                                if np.any(patch[...,0]>0):
+                                    list_IDs_fg.append(index)
+                                else:
+                                    list_IDs_bg.append(index)
                         elif np.any(patch>0):
                             list_IDs_fg.append(index)
                         else:
@@ -1180,6 +1169,16 @@ def train_segmentation(bm):
                         if bm.separation:
                             centerLabel = patch[bm.z_patch//2,bm.y_patch//2,bm.x_patch//2]
                             if centerLabel>0 and np.any(patch!=centerLabel):
+                                list_IDs_fg.append(index)
+                        elif bm.ignore_mask:
+                            if np.any(patch[...,1]>0):
+                                if bm.refinement:
+                                    if np.any(patch[...,0] != patch[...,0].flat[0]):
+                                        list_IDs_fg.append(index)
+                                else:
+                                    list_IDs_fg.append(index)
+                        elif bm.refinement:
+                            if np.any(patch!=patch.flat[0]):
                                 list_IDs_fg.append(index)
                         else:
                             list_IDs_fg.append(index)
@@ -1207,10 +1206,11 @@ def train_segmentation(bm):
                                 elif centerLabel>0 and np.any(patch!=centerLabel):
                                     list_IDs_val_bg.append(index)
                             elif bm.ignore_mask:
-                                if np.any(np.logical_and(patch[...,0]>0, patch[...,1]>0)):
-                                    list_IDs_val_fg.append(index)
-                                elif np.any(patch[...,1]>0):
-                                    list_IDs_val_bg.append(index)
+                                if np.any(patch[...,1]>0):
+                                    if np.any(patch[...,0]>0):
+                                        list_IDs_val_fg.append(index)
+                                    else:
+                                        list_IDs_val_bg.append(index)
                             elif np.any(patch>0):
                                 list_IDs_val_fg.append(index)
                             else:
@@ -1219,6 +1219,16 @@ def train_segmentation(bm):
                             if bm.separation:
                                 centerLabel = patch[bm.z_patch//2,bm.y_patch//2,bm.x_patch//2]
                                 if centerLabel>0 and np.any(patch!=centerLabel):
+                                    list_IDs_val_fg.append(index)
+                            elif bm.ignore_mask:
+                                if np.any(patch[...,1]>0):
+                                    if bm.refinement:
+                                        if np.any(patch[...,0] != patch[...,0].flat[0]):
+                                            list_IDs_val_fg.append(index)
+                                    else:
+                                        list_IDs_val_fg.append(index)
+                            elif bm.refinement:
+                                if np.any(patch!=patch.flat[0]):
                                     list_IDs_val_fg.append(index)
                             else:
                                 list_IDs_val_fg.append(index)
@@ -1384,16 +1394,7 @@ def train_segmentation(bm):
                 monitor='val_accuracy',
                 mode='max',
                 save_best_only=True)
-
-            timed_checkpoint = TimedCheckpoint(
-                best_model_path=bm.path_to_model,
-                output_dir=os.path.dirname(bm.path_to_model) + '/checkpoints',
-                hours=(3, 6, 12, 18, 24)
-            )
-            if "6a8bc74f" in os.path.basename(bm.path_to_model):
-                callbacks = [timed_checkpoint, model_checkpoint_callback, HistoryCallback(bm), meta_data]
-            else:
-                callbacks = [model_checkpoint_callback, HistoryCallback(bm), meta_data]
+            callbacks = [model_checkpoint_callback, HistoryCallback(bm), meta_data]
             if bm.early_stopping > 0:
                 callbacks.insert(0, EarlyStopping(monitor='val_accuracy', mode='max', patience=bm.early_stopping))
     else:
@@ -1811,9 +1812,8 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
                         if centerLabel>0 and np.any(patch!=centerLabel):
                             list_IDs_block.append(z*ysh*xsh+l*xsh+m)
                     elif bm.refinement:
-                        centerLabel = mask[k+bm.z_patch//2,l+bm.y_patch//2,m+bm.x_patch//2]
                         patch = mask[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch]
-                        if np.any(patch!=centerLabel):
+                        if np.any(patch!=patch.flat[0]):
                             list_IDs_block.append(z*ysh*xsh+l*xsh+m)
                     elif bm.mask:
                         if np.any(mask[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch]):
@@ -1954,7 +1954,7 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
             label = get_labels(label, bm.allLabels)
 
         # refine boundary patches of mask
-        if bm.refinement:
+        '''if bm.refinement:
             # load full mask
             if load_blockwise:
                 mask = load_data(bm.mask)[0]
@@ -1967,7 +1967,7 @@ def predict_segmentation(bm, region_of_interest, channels, normalization_paramet
                         if np.any(patch!=centerLabel):
                             mask[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch] = label[k:k+bm.z_patch, l:l+bm.y_patch, m:m+bm.x_patch]
             # set mask to label result
-            label = mask
+            label = mask'''
 
         # revert automatic cropping
         if np.any(region_of_interest):

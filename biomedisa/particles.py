@@ -110,8 +110,7 @@ def label_particles(boundaries=None, boundaries_path=None, mask_data=None, mask_
         if mask_data is None:
             print('Mask:', mask_path)
             mask_data = load_data(mask_path)[0]
-        mask_data = mask_data.astype(np.uint8)
-        mask_data[mask_data>0]=1
+        mask_data = (mask_data > 0).astype(np.uint8)
 
         # remove boundary
         labeled_array = mask_data.copy()

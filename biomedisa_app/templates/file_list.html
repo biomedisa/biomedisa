@@ -27,7 +27,7 @@
       {% endif %}
 
       <div class="article">
-        <h2><span>Quartz Particles</span></h2>
+        <h2><span>Particles</span></h2>
         <div class="post_content">
 
         <table>
@@ -38,7 +38,7 @@
             </tr>
             {% for f in files %}
             <tr>
-                <td><a href="{{ MEDIA_URL }}Quartz/{{ f.name }}">{{ f.name }}</a></td>
+                <td><a href="{{ MEDIA_URL }}particles/{{ f.name }}">{{ f.name }}</a></td>
                 <td>{{ f.size }}</td>
                 <td>{{ f.modified|date:"Y-m-d H:i" }}</td>
             </tr>

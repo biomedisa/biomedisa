@@ -26,3 +26,4 @@ importlib_metadata
 zarr
 tqdm
 pyopencl
+ZMPY3D

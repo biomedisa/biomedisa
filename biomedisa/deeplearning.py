@@ -100,12 +100,13 @@ def _configure_patch_strides(bm):
     to its full patch dimension. All strides must be positive and no larger than
     the corresponding patch dimension.
     """
+    stride_divisor = 4 if bm.predict and bm.separation else 2
     for axis in ('z', 'y', 'x'):
         patch = getattr(bm, f'{axis}_patch')
         if not isinstance(patch, (int, np.integer)) or patch < 1:
             raise ValueError(f'{axis}_patch must be a positive integer (got {patch!r}).')
         for attr, legacy, divisor in (
-            (f'{axis}_stride', 'stride_size', 2),
+            (f'{axis}_stride', 'stride_size', stride_divisor),
             (f'{axis}_validation_stride', 'validation_stride_size', 1),
         ):
             value = getattr(bm, attr, None)
@@ -246,11 +247,12 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
         bm.path_to_images = None
         bm.path_to_cropped_image = None
 
-    # Resolve per-axis patch strides and align scaled volume dimensions.
-    _configure_patch_strides(bm)
-    _align_patch_scales(bm)
-    if bm.z_patch < 3 and bm.rotate3d:
-        raise ValueError('3D rotation is not supported for z_patch < 3.')
+    # Resolve per-axis patch strides and align scaled volume dimensions for training.
+    if bm.train:
+        _configure_patch_strides(bm)
+        _align_patch_scales(bm)
+        if bm.z_patch < 3 and bm.rotate3d:
+            raise ValueError('3D rotation is not supported for z_patch < 3.')
 
     # adapt batch size to available gpu memory
     if bm.batch_size is None:
@@ -345,20 +347,9 @@ def deep_learning(img_data, label_data=None, mask_data=None, val_img_data=None, 
                 bm.z_patch, bm.y_patch, bm.x_patch = np.array(meta['patch_size'], dtype=int)
             if 'separation' in meta:
                 bm.separation = bool(meta['separation'][()])
-                if bm.separation:
-                    # Separation uses denser inference, independently per axis.
-                    for axis in ('z', 'y', 'x'):
-                        patch = getattr(bm, f'{axis}_patch')
-                        setattr(bm, f'{axis}_stride', max(1, patch // 4))
-            # The checkpoint may override the initially requested patch shape.
-            # Recompute defaults for that shape, preserving explicit overrides.
-            for axis in ('z', 'y', 'x'):
-                if getattr(bm, f'{axis}_stride') > getattr(bm, f'{axis}_patch'):
-                    setattr(bm, f'{axis}_stride', getattr(bm, f'{axis}_patch'))
-                if getattr(bm, f'{axis}_validation_stride') > getattr(bm, f'{axis}_patch'):
-                    setattr(bm, f'{axis}_validation_stride', getattr(bm, f'{axis}_patch'))
-            bm.stride_size = bm.z_stride
-            bm.validation_stride_size = bm.z_validation_stride
+
+            # Resolve strides using the actual model patch dimensions.
+            _configure_patch_strides(bm)
 
             # check if amira header is available in the network
             if bm.header is None and meta.get('header') is not None:

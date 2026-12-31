@@ -61,7 +61,7 @@ urlpatterns = [
     # demo
     re_path(r'^paraview/$', views.paraview, name='paraview'),
     # gallery
-    re_path(r'^quartz/$', views.file_list, name="file_list"),
+    re_path(r'^particles/$', views.file_list, name="file_list"),
     re_path(r'^gallery/$', views.gallery, name='gallery'),
     # contact
     re_path(r'^contact/$', views.contact, name='contact'),
