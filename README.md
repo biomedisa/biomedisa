@@ -142,8 +142,8 @@ python -m biomedisa.deeplearning C:\Users\%USERNAME%\Downloads\testing_axial_cro
 ```
 
 ## Particle Segmentation
-For the full SVL workflow see [SVL Example](https://github.com/biomedisa/biomedisa/tree/master/examples/svl_paper) and checkout the [preprint](https://arxiv.org/abs/2508.16224) for more information. 
-For testing the instance segmentation, download a test dataset from the paper (downsampled by a factor of 4):
+For the full SVL workflow see the [Example](https://github.com/biomedisa/biomedisa/tree/master/examples/svl_paper) and checkout the [preprint](https://arxiv.org/abs/2508.16224) for more information. 
+For testing the instance segmentation, download the following test dataset (downsampled by a factor of 4):
 ```
 wget https://biomedisa.info/media/images/large_particles_rescan_0_x4.tif
 wget https://biomedisa.info/media/images/mask.large_particles_rescan_0_x4.tif
